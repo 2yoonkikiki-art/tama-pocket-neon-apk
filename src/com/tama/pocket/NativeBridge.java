@@ -16,4 +16,9 @@ public class NativeBridge {
     public static native int nativePullAudio(short[] out);
     public static native int nativeSampleRate();
     public static native double nativeFps();
+    public static native void nativeSetUart(boolean on);
+    public static native boolean nativeGetUart();
+    public static native void nativeSetOption(String key, int val);
+    public static native String nativeGetUartLog();
+    public static native void nativeClearUartLog();
 }

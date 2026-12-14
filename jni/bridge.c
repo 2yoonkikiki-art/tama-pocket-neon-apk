@@ -84,11 +84,34 @@ static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_XRGB8888;
 static char system_dir[1024];
 static char save_dir[1024];
 static volatile int frame_ready = 0;
+static int opt_uart = 0;
+static int opt_lcd_ghosting = 0;
+static int opt_pixel_snap = 1;
+static int opt_lcd_opacity = 100;
+static int opt_screen_scale = 1;
 
+static char uart_log[8192];
+static volatile int uart_log_len = 0;
 static void core_log(int level, const char *fmt, ...) {
     va_list va; va_start(va, fmt);
     __android_log_vprint(level == 0 ? ANDROID_LOG_DEBUG : (level==1?ANDROID_LOG_INFO:(level==2?ANDROID_LOG_WARN:ANDROID_LOG_ERROR)), "TamaCore", fmt, va);
     va_end(va);
+    if (opt_uart) {
+        char buf[512];
+        va_list va2; va_start(va2, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, va2);
+        va_end(va2);
+        int n = (int)strlen(buf);
+        if (n > 0) {
+            int pos = uart_log_len;
+            if (pos + n + 2 > (int)sizeof(uart_log)) { pos = 0; uart_log_len = 0; } /* wrap */
+            memcpy(uart_log + pos, buf, n);
+            pos += n;
+            if (pos < (int)sizeof(uart_log)-1) { uart_log[pos++] = '\n'; }
+            uart_log[pos] = 0;
+            uart_log_len = pos;
+        }
+    }
 }
 static struct retro_log_callback log_cb = { core_log };
 
@@ -112,11 +135,12 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             struct retro_variable *v = (struct retro_variable*)data;
             if (!v || !v->key) return false;
-            /* sensible defaults for tamagotchi core */
-            if (strcmp(v->key, "tamagotchi_screen_scale")==0) { v->value = "1"; return true; }
-            if (strcmp(v->key, "tamagotchi_lcd_opacity")==0) { v->value = "100"; return true; }
-            if (strcmp(v->key, "tamagotchi_lcd_ghosting")==0) { v->value = "0"; return true; }
-            if (strcmp(v->key, "tamagotchi_pixel_snap")==0) { v->value = "1"; return true; }
+            static char scale_buf[16], op_buf[16], ghost_buf[16], snap_buf[16], uart_buf[16];
+            if (strcmp(v->key, "tamagotchi_screen_scale")==0) { snprintf(scale_buf,sizeof(scale_buf),"%d",opt_screen_scale); v->value = scale_buf; return true; }
+            if (strcmp(v->key, "tamagotchi_lcd_opacity")==0) { snprintf(op_buf,sizeof(op_buf),"%d",opt_lcd_opacity); v->value = op_buf; return true; }
+            if (strcmp(v->key, "tamagotchi_lcd_ghosting")==0) { snprintf(ghost_buf,sizeof(ghost_buf),"%d",opt_lcd_ghosting); v->value = ghost_buf; return true; }
+            if (strcmp(v->key, "tamagotchi_pixel_snap")==0) { snprintf(snap_buf,sizeof(snap_buf),"%d",opt_pixel_snap); v->value = snap_buf; return true; }
+            if (strcmp(v->key, "tamagotchi_uart")==0 || strcmp(v->key, "tamagotchi_uart_enable")==0) { snprintf(uart_buf,sizeof(uart_buf),"%s",opt_uart?"enabled":"disabled"); v->value = uart_buf; return true; }
             return false;
         }
         case RETRO_ENVIRONMENT_SET_VARIABLES:
@@ -400,3 +424,21 @@ JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativePullAudio(JNIEnv 
 JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativeSampleRate(JNIEnv *env, jclass cls) { return (jint)core_sample_rate; }
 JNIEXPORT jdouble JNICALL Java_com_tama_pocket_NativeBridge_nativeFps(JNIEnv *env, jclass cls) { return (jdouble)core_fps; }
 JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeSetSpeed(JNIEnv *env, jclass cls, jint s) { (void)s; }
+
+JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeSetUart(JNIEnv *env, jclass cls, jboolean on) { opt_uart = on ? 1 : 0; }
+JNIEXPORT jboolean JNICALL Java_com_tama_pocket_NativeBridge_nativeGetUart(JNIEnv *env, jclass cls) { return opt_uart ? JNI_TRUE : JNI_FALSE; }
+JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeSetOption(JNIEnv *env, jclass cls, jstring jKey, jint val) {
+    const char *key = (*env)->GetStringUTFChars(env, jKey, 0);
+    if (!key) return;
+    if (strcmp(key,"lcd_ghosting")==0) opt_lcd_ghosting = val;
+    else if (strcmp(key,"pixel_snap")==0) opt_pixel_snap = val;
+    else if (strcmp(key,"lcd_opacity")==0) opt_lcd_opacity = val;
+    else if (strcmp(key,"screen_scale")==0) opt_screen_scale = val;
+    (*env)->ReleaseStringUTFChars(env, jKey, key);
+}
+JNIEXPORT jstring JNICALL Java_com_tama_pocket_NativeBridge_nativeGetUartLog(JNIEnv *env, jclass cls) {
+    if (uart_log_len <= 0) return (*env)->NewStringUTF(env, "");
+    uart_log[sizeof(uart_log)-1] = 0;
+    return (*env)->NewStringUTF(env, uart_log);
+}
+JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeClearUartLog(JNIEnv *env, jclass cls) { uart_log_len = 0; uart_log[0]=0; }

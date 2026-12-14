@@ -6,19 +6,21 @@ Made with **Capybara** (	amagotchi libretro core by [infinition/Capybara](https:
 
 ## What's included
 - TamaPocket-Neon.apk - installable Android APK (arm64-v8a)
-- src/ - Android Java source (UI/buttons/save/ROM picker/audio)
-- jni/bridge.c - JNI bridge that loads the libretro core (video/audio/input/save)
+- src/ - Android Java source (UI/buttons/save/ROM picker/audio/settings/widget)
+- jni/bridge.c - JNI bridge that loads the libretro core (video/audio/input/save/UART/options)
 - AndroidManifest.xml, es/ - app resources
 
 ## Features
-- On-screen buttons: **A / B / C** + dial **LEFT / PRESS / RIGHT** + **UP / DOWN**
-- **SAVE / LOAD** state (also auto-saves every 60s and on pause/exit)
-- **FF** (fast-forward) / **SLOW** (x0.5)
-- **VOL** (0/25/50/75/100) + **BRT** (screen brightness 25-100)
+- On-screen physical buttons: **A / B / C** + dial **LEFT / PRESS / RIGHT** + **UP / DOWN**
+- **SAVE / LOAD** state (auto-save every 60s + on pause/exit)
+- **FF** / **SLOW** (0.5x)
 - **ROM** picker (load a .bin from device storage)
-- Sound enabled (from core audio)
+- Sound ON + volume control
+- **SET** (settings) button: background color (black/dark/white/custom/camera-transparent), screen transparency, UART on/off + UART log, LCD ghosting/pixel snap toggles, notification refresh
+- Camera background mode (transparent screen over camera) - asks for camera permission
+- Home screen widget
+- Notification while running
 - Shows measured/target FPS on screen (Capybara core speed)
-- Direct core loop (no RetroArch overhead)
 
 ## Install (phone direct)
 Download the APK from Releases and install:

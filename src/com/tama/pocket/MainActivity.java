@@ -16,6 +16,23 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.FrameLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.app.AlertDialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.content.DialogInterface;
+import android.os.Build;
+import android.view.TextureView;
+import android.view.Surface;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.view.WindowManager;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -48,21 +65,37 @@ public class MainActivity extends Activity {
     private int volStep = 4; /* 0..4 */
     private volatile float brightness = 1.0f;
     private int brtStep = 4; /* 1..4 */
+    private int bgMode = 0; // 0=black,1=dark,2=white,3=custom,4=transparent(camera)
+    private int bgColor = Color.BLACK;
+    private int customColor = Color.parseColor("#203040");
+    private float screenAlpha = 1.0f;
+    private FrameLayout rootFrame;
+    private LinearLayout mainRoot;
+    private TextureView cameraView;
+    private Camera camera;
+    private boolean cameraOn = false;
     private Thread loopThread;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
+        rootFrame = new FrameLayout(this);
+        rootFrame.setBackgroundColor(Color.BLACK);
+
+        cameraView = new TextureView(this);
+        cameraView.setVisibility(View.GONE);
+        rootFrame.addView(cameraView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        mainRoot = new LinearLayout(this);
+        mainRoot.setOrientation(LinearLayout.VERTICAL);
+        mainRoot.setBackgroundColor(Color.TRANSPARENT);
 
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
         status.setTextSize(12f);
         status.setText("Tama Pocket - starting...");
         status.setPadding(12, 8, 12, 4);
-        root.addView(status);
+        mainRoot.addView(status);
 
         imageView = new ImageView(this);
         imageView.setAdjustViewBounds(true);
@@ -71,21 +104,21 @@ public class MainActivity extends Activity {
         imageView.setImageBitmap(bitmap);
         LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(imageView, imgLp);
+        mainRoot.addView(imageView, imgLp);
 
         /* row 1: A B C */
         LinearLayout row1 = row();
         row1.addView(holdButton("A", ID_Y));
         row1.addView(holdButton("B", ID_B));
         row1.addView(holdButton("C", ID_A));
-        root.addView(row1);
+        mainRoot.addView(row1);
 
         /* row 2: dial left, dial press, dial right */
         LinearLayout row2 = row();
         row2.addView(holdButton("< DIAL", ID_L));
         row2.addView(holdButton("PRESS", ID_X));
         row2.addView(holdButton("DIAL >", ID_R));
-        root.addView(row2);
+        mainRoot.addView(row2);
 
         /* row 3: controls */
         LinearLayout row3 = row();
@@ -115,12 +148,12 @@ public class MainActivity extends Activity {
             }
         });
         row3.addView(slowBtn, smallLp());
-        row3.addView(actionButton("ROM", new View.OnClickListener() {
-            public void onClick(View v) { pickRom(); }
+        row3.addView(actionButton("SET", new View.OnClickListener() {
+            public void onClick(View v) { showSettings(); }
         }));
-        root.addView(row3);
+        mainRoot.addView(row3);
 
-        /* row 4: volume / brightness / up-down */
+        /* row 4: volume / brightness / up-down / rom */
         LinearLayout row4 = row();
         final Button volBtn = new Button(this); styleSmall(volBtn, "VOL 100");
         volBtn.setOnClickListener(new View.OnClickListener() {
@@ -146,9 +179,15 @@ public class MainActivity extends Activity {
         row4.addView(brtBtn, smallLp());
         row4.addView(holdButtonSmall("UP", ID_UP));
         row4.addView(holdButtonSmall("DOWN", ID_DOWN));
-        root.addView(row4);
+        row4.addView(actionButton("ROM", new View.OnClickListener() {
+            public void onClick(View v) { pickRom(); }
+        }));
+        mainRoot.addView(row4);
 
-        setContentView(root);
+        rootFrame.addView(mainRoot, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(rootFrame);
+        applyBackground();
+        showStartupNotification();
 
         /* copy bundled rom from assets if needed */
         final String romPath = ensureBundledRom();
@@ -402,6 +441,17 @@ public class MainActivity extends Activity {
         startActivityForResult(i, 1001);
     }
 
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 2002) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                if (bgMode == 4) startCameraBg();
+            } else {
+                toast("Camera permission denied");
+            }
+        }
+    }
+
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == 1001 && res == RESULT_OK && data != null && data.getData() != null) {
@@ -459,20 +509,198 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    private void showStartupNotification() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2001);
+                }
+            }
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String ch = "tama_run";
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel c = new NotificationChannel(ch, "Tama Pocket", NotificationManager.IMPORTANCE_LOW);
+                c.setDescription("Tama Pocket status");
+                nm.createNotificationChannel(c);
+            }
+            Intent i = new Intent(this, MainActivity.class);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b = (Build.VERSION.SDK_INT >= 26) ? new Notification.Builder(this, ch) : new Notification.Builder(this);
+            b.setContentTitle("Tama Pocket running")
+             .setContentText("Tap to open. Sound/controls inside app.")
+             .setSmallIcon(android.R.drawable.ic_media_play)
+             .setContentIntent(pi)
+             .setOngoing(true);
+            nm.notify(1, b.build());
+        } catch (Exception ignored) {}
+    }
+
+    private void applyBackground() {
+        if (bgMode == 4) {
+            // camera/transparent mode
+            rootFrame.setBackgroundColor(Color.BLACK);
+            mainRoot.setBackgroundColor(Color.TRANSPARENT);
+            imageView.setAlpha(screenAlpha);
+            startCameraBg();
+        } else {
+            stopCameraBg();
+            int color = bgColor;
+            rootFrame.setBackgroundColor(color);
+            mainRoot.setBackgroundColor(Color.TRANSPARENT);
+            imageView.setAlpha(screenAlpha);
+        }
+    }
+
+    private void startCameraBg() {
+        if (Build.VERSION.SDK_INT >= 23) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, 2002);
+                toast("Camera permission needed for transparent/camera background");
+                return;
+            }
+        }
+        cameraView.setVisibility(View.VISIBLE);
+        if (camera != null) return;
+        cameraView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(surface); }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { stopCameraBg(); return true; }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+        });
+        if (cameraView.isAvailable()) openCamera(cameraView.getSurfaceTexture());
+    }
+
+    private void openCamera(SurfaceTexture surface) {
+        try {
+            if (camera != null) return;
+            camera = Camera.open(0);
+            Camera.Parameters p = camera.getParameters();
+            Camera.Size best = null;
+            for (Camera.Size sz : p.getSupportedPreviewSizes()) {
+                if (best == null || (sz.width * sz.height < best.width * best.height && sz.width >= 640)) best = sz;
+            }
+            if (best != null) p.setPreviewSize(best.width, best.height);
+            camera.setParameters(p);
+            camera.setDisplayOrientation(90);
+            camera.setPreviewTexture(surface);
+            camera.startPreview();
+            cameraOn = true;
+        } catch (Exception e) {
+            toast("Camera open failed: " + e.getMessage());
+            cameraView.setVisibility(View.GONE);
+            cameraOn = false;
+        }
+    }
+
+    private void stopCameraBg() {
+        try { if (camera != null) { camera.stopPreview(); camera.release(); } } catch (Exception ignored) {}
+        camera = null; cameraOn = false;
+        if (cameraView != null) cameraView.setVisibility(View.GONE);
+    }
+
+    private void showSettings() {
+        final String[] items = new String[]{
+                "Background: " + bgName(),
+                "Custom BG color (cycle)",
+                "Screen transparency: " + (int)(screenAlpha*100) + "%",
+                "UART: " + (NativeBridge.nativeGetUart() ? "ON" : "OFF"),
+                "Show UART log",
+                "LCD ghosting: toggle",
+                "Pixel snap: toggle",
+                "Notification: refresh",
+                "Close"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Settings")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            bgMode = (bgMode + 1) % 5;
+                            if (bgMode == 0) bgColor = Color.BLACK;
+                            else if (bgMode == 1) bgColor = Color.parseColor("#202020");
+                            else if (bgMode == 2) bgColor = Color.WHITE;
+                            else if (bgMode == 3) bgColor = customColor;
+                            else if (bgMode == 4) { /* camera/transparent */ }
+                            applyBackground();
+                            toast("Background: " + bgName());
+                        } else if (which == 1) {
+                            int[] colors = new int[]{Color.parseColor("#203040"), Color.parseColor("#402030"), Color.parseColor("#204020"), Color.parseColor("#604020"), Color.parseColor("#303060"), Color.BLACK};
+                            int idx = 0; for (int i=0;i<colors.length;i++) if (colors[i]==customColor) { idx=i; break; }
+                            customColor = colors[(idx+1)%colors.length];
+                            bgMode = 3; bgColor = customColor; applyBackground();
+                            toast("Custom color set");
+                        } else if (which == 2) {
+                            // cycle transparency
+                            float next = screenAlpha - 0.25f;
+                            if (next < 0.25f) next = 1.0f;
+                            screenAlpha = next;
+                            imageView.setAlpha(screenAlpha);
+                            toast("Screen transparency: " + (int)((1f-screenAlpha)*100) + "% transparent");
+                        } else if (which == 3) {
+                            boolean on = !NativeBridge.nativeGetUart();
+                            NativeBridge.nativeSetUart(on);
+                            toast("UART " + (on?"ON":"OFF"));
+                        } else if (which == 4) {
+                            String log = NativeBridge.nativeGetUartLog();
+                            if (log == null || log.length() == 0) log = "(no uart log yet)";
+                            final String flog = log;
+                            new AlertDialog.Builder(MainActivity.this).setTitle("UART log").setMessage(flog.length()>4000?flog.substring(flog.length()-4000):flog)
+                                .setPositiveButton("Close", null)
+                                .setNegativeButton("Clear", new DialogInterface.OnClickListener(){ public void onClick(DialogInterface d,int w){ NativeBridge.nativeClearUartLog(); } }).show();
+                        } else if (which == 5) {
+                            // toggle ghosting by setting option; value 0/1
+                            // we don't track locally; just toggle via a static-ish flip using toast hint
+                            ghostingOn = !ghostingOn;
+                            NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
+                            toast("LCD ghosting " + (ghostingOn?"ON":"OFF") + " (applies on next core init)");
+                        } else if (which == 6) {
+                            pixelSnapOn = !pixelSnapOn;
+                            NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0);
+                            toast("Pixel snap " + (pixelSnapOn?"ON":"OFF") + " (applies on next core init)");
+                        } else if (which == 7) {
+                            showStartupNotification();
+                            toast("Notification refreshed");
+                        }
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private boolean ghostingOn = false;
+    private boolean pixelSnapOn = true;
+
+    private String bgName() {
+        if (bgMode == 0) return "Black";
+        if (bgMode == 1) return "Dark gray";
+        if (bgMode == 2) return "White";
+        if (bgMode == 3) return "Custom color";
+        return "Camera/Transparent";
+    }
     private void toast(final String msg) {
         ui.post(new Runnable(){ public void run(){ Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show(); status.setText(msg); } });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (bgMode == 4) startCameraBg();
     }
 
     @Override protected void onPause() {
         super.onPause();
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
+        stopCameraBg();
     }
     @Override protected void onDestroy() {
         running = false;
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
         try { if (audioTrack != null) { audioTrack.stop(); audioTrack.release(); } } catch (Exception ignored) {}
+        stopCameraBg();
+        try { NotificationManager nm = (NotificationManager)getSystemService(NOTIFICATION_SERVICE); if (nm!=null) nm.cancel(1); } catch(Exception ignored) {}
         NativeBridge.nativeClose();
         super.onDestroy();
     }
