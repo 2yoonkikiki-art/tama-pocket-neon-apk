@@ -1,0 +1,353 @@
+package com.tama.pocket;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+
+public class MainActivity extends Activity {
+    /* libretro joypad ids */
+    static final int ID_B = 0;
+    static final int ID_Y = 1;
+    static final int ID_SELECT = 2;
+    static final int ID_START = 3;
+    static final int ID_UP = 4;
+    static final int ID_DOWN = 5;
+    static final int ID_LEFT = 6;
+    static final int ID_RIGHT = 7;
+    static final int ID_A = 8;
+    static final int ID_X = 9;
+    static final int ID_L = 10;
+    static final int ID_R = 11;
+
+    private ImageView imageView;
+    private TextView status;
+    private Bitmap bitmap;
+    private Handler ui = new Handler(Looper.getMainLooper());
+    private volatile boolean running = true;
+    private volatile boolean paused = false;
+    private volatile int speed = 1; /* 1=normal, 3=ff, 0=slow */
+    private volatile String currentRomName = "paradise-neon-planets.bin";
+    private Thread loopThread;
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+
+        status = new TextView(this);
+        status.setTextColor(Color.WHITE);
+        status.setTextSize(12f);
+        status.setText("Tama Pocket - starting...");
+        status.setPadding(12, 8, 12, 4);
+        root.addView(status);
+
+        imageView = new ImageView(this);
+        imageView.setAdjustViewBounds(true);
+        imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+        imageView.setImageBitmap(bitmap);
+        LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        root.addView(imageView, imgLp);
+
+        /* row 1: A B C */
+        LinearLayout row1 = row();
+        row1.addView(holdButton("A", ID_Y));
+        row1.addView(holdButton("B", ID_B));
+        row1.addView(holdButton("C", ID_A));
+        root.addView(row1);
+
+        /* row 2: dial left, dial press, dial right */
+        LinearLayout row2 = row();
+        row2.addView(holdButton("< DIAL", ID_L));
+        row2.addView(holdButton("PRESS", ID_X));
+        row2.addView(holdButton("DIAL >", ID_R));
+        root.addView(row2);
+
+        /* row 3: controls */
+        LinearLayout row3 = row();
+        row3.addView(actionButton("SAVE", new View.OnClickListener() {
+            public void onClick(View v) { doSave(); }
+        }));
+        row3.addView(actionButton("LOAD", new View.OnClickListener() {
+            public void onClick(View v) { doLoadState(); }
+        }));
+        final Button ffBtn = new Button(this);
+        styleSmall(ffBtn, "FF");
+        ffBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                speed = (speed == 3) ? 1 : 3;
+                ffBtn.setText(speed == 3 ? "FF x3" : "FF");
+                toast(speed == 3 ? "Fast-forward ON" : "Normal speed");
+            }
+        });
+        row3.addView(ffBtn, smallLp());
+        final Button slowBtn = new Button(this);
+        styleSmall(slowBtn, "SLOW");
+        slowBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                speed = (speed == 0) ? 1 : 0;
+                slowBtn.setText(speed == 0 ? "SLOW x0.5" : "SLOW");
+                toast(speed == 0 ? "Slow-motion ON" : "Normal speed");
+            }
+        });
+        row3.addView(slowBtn, smallLp());
+        row3.addView(actionButton("ROM", new View.OnClickListener() {
+            public void onClick(View v) { pickRom(); }
+        }));
+        root.addView(row3);
+
+        setContentView(root);
+
+        /* copy bundled rom from assets if needed */
+        final String romPath = ensureBundledRom();
+        final String corePath = getApplicationInfo().nativeLibraryDir + "/libtamagotchi_libretro_android.so";
+        final String sysDir = getFilesDir().getAbsolutePath();
+        final String saveDir = getFilesDir().getAbsolutePath();
+
+        new Thread(new Runnable() {
+            public void run() {
+                final String res = NativeBridge.nativeInit(corePath, romPath, sysDir, saveDir);
+                ui.post(new Runnable() { public void run() { status.setText(res); } });
+                if ("ok".equals(res)) {
+                    loadRamAuto();
+                    startLoop();
+                }
+            }
+        }).start();
+    }
+
+    private LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER);
+        r.setPadding(6, 4, 6, 4);
+        return r;
+    }
+
+    private LinearLayout.LayoutParams smallLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(4,2,4,2);
+        return lp;
+    }
+
+    private void styleSmall(Button b, String text) {
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13f);
+    }
+
+    private Button actionButton(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        styleSmall(b, label);
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = smallLp();
+        ((LinearLayout.LayoutParams)lp).weight = 1f;
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private View holdButton(String label, final int id) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(18f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(72), 1f);
+        lp.setMargins(6, 4, 6, 4);
+        b.setLayoutParams(lp);
+        b.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getAction();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    NativeBridge.nativeSetButton(id, true);
+                    v.setPressed(true);
+                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    NativeBridge.nativeSetButton(id, false);
+                    v.setPressed(false);
+                }
+                return true;
+            }
+        });
+        return b;
+    }
+
+    private int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
+
+    private String ensureBundledRom() {
+        File out = new File(getFilesDir(), "paradise-neon-planets.bin");
+        if (!out.exists()) {
+            try {
+                InputStream in = getAssets().open("paradise-neon-planets.bin");
+                FileOutputStream fos = new FileOutputStream(out);
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                in.close(); fos.close();
+            } catch (Exception e) {
+                ui.post(new Runnable(){ public void run(){ status.setText("ROM copy failed: " + e); } });
+            }
+        }
+        return out.getAbsolutePath();
+    }
+
+    private void startLoop() {
+        if (loopThread != null) return;
+        loopThread = new Thread(new Runnable() {
+            public void run() {
+                long lastFramePush = 0;
+                while (running) {
+                    if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} continue; }
+                    int steps = (speed == 3) ? 4 : 1;
+                    for (int i = 0; i < steps; i++) NativeBridge.nativeRun();
+                    if (speed == 0) { try { Thread.sleep(33); } catch (Exception ignored) {} }
+                    long now = System.currentTimeMillis();
+                    if (now - lastFramePush >= 33) { /* ~30fps UI */
+                        lastFramePush = now;
+                        final int[] buf = NativeBridge.nativeFrame();
+                        if (buf != null && buf.length > 2) {
+                            final int w = buf[0]; final int h = buf[1];
+                            ui.post(new Runnable() { public void run() { updateFrame(buf, w, h); } });
+                        }
+                    } else if (speed != 3) {
+                        try { Thread.sleep(8); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        });
+        loopThread.setPriority(Thread.MAX_PRIORITY);
+        loopThread.start();
+    }
+
+    private void updateFrame(int[] buf, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (bitmap == null || bitmap.getWidth() != w || bitmap.getHeight() != h) {
+            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            imageView.setImageBitmap(bitmap);
+        }
+        bitmap.setPixels(buf, 2, w, 0, 0, w, h);
+        imageView.invalidate();
+    }
+
+    private String statePath() {
+        return new File(getFilesDir(), currentRomName + ".state").getAbsolutePath();
+    }
+    private String ramPath() {
+        return new File(getFilesDir(), currentRomName + ".sav").getAbsolutePath();
+    }
+
+    private void doSave() {
+        boolean ok1 = NativeBridge.nativeSaveState(statePath());
+        boolean ok2 = NativeBridge.nativeSaveRam(ramPath());
+        toast((ok1 || ok2) ? "Saved" : "Save failed");
+    }
+    private void doLoadState() {
+        boolean ok = NativeBridge.nativeLoadState(statePath());
+        if (!ok) ok = NativeBridge.nativeLoadRam(ramPath());
+        toast(ok ? "Loaded" : "No save found");
+    }
+    private void loadRamAuto() {
+        File s = new File(statePath());
+        if (s.exists()) { NativeBridge.nativeLoadState(statePath()); return; }
+        File r = new File(ramPath());
+        if (r.exists()) NativeBridge.nativeLoadRam(ramPath());
+    }
+
+    private void pickRom() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, 1001);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 1001 && res == RESULT_OK && data != null && data.getData() != null) {
+            loadRomFromUri(data.getData());
+        }
+    }
+
+    private void loadRomFromUri(final Uri uri) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String name = "rom.bin";
+                    String last = uri.getLastPathSegment();
+                    if (last != null) {
+                        int slash = last.lastIndexOf('/');
+                        name = slash >= 0 ? last.substring(slash + 1) : last;
+                        if (!name.contains(".")) name = name + ".bin";
+                    }
+                    File out = new File(getFilesDir(), name);
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    FileOutputStream fos = new FileOutputStream(out);
+                    byte[] b = new byte[65536]; int n; long total = 0;
+                    while ((n = in.read(b)) > 0) { fos.write(b,0,n); total+=n; }
+                    in.close(); fos.close();
+                    final String finalName = name;
+                    final String path = out.getAbsolutePath();
+                    final long sz = total;
+                    ui.post(new Runnable(){ public void run(){ switchRom(path, finalName, sz); } });
+                } catch (final Exception e) {
+                    ui.post(new Runnable(){ public void run(){ toast("ROM load failed: " + e); } });
+                }
+            }
+        }).start();
+    }
+
+    private void switchRom(String romPath, String name, long sz) {
+        /* save current */
+        NativeBridge.nativeSaveState(statePath());
+        NativeBridge.nativeSaveRam(ramPath());
+        running = false;
+        if (loopThread != null) { try { loopThread.join(1500); } catch (Exception ignored) {} loopThread = null; }
+        NativeBridge.nativeClose();
+        String corePath = getApplicationInfo().nativeLibraryDir + "/libtamagotchi_libretro_android.so";
+        String sysDir = getFilesDir().getAbsolutePath();
+        String res = NativeBridge.nativeInit(corePath, romPath, sysDir, sysDir);
+        currentRomName = name;
+        status.setText(name + " (" + (sz/1024/1024) + "MB) " + res);
+        if ("ok".equals(res)) {
+            loadRamAuto();
+            running = true;
+            paused = false;
+            startLoop();
+        } else {
+            toast("Failed: " + res);
+        }
+    }
+
+    private void toast(final String msg) {
+        ui.post(new Runnable(){ public void run(){ Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show(); status.setText(msg); } });
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        NativeBridge.nativeSaveState(statePath());
+        NativeBridge.nativeSaveRam(ramPath());
+    }
+    @Override protected void onDestroy() {
+        running = false;
+        NativeBridge.nativeSaveState(statePath());
+        NativeBridge.nativeSaveRam(ramPath());
+        NativeBridge.nativeClose();
+        super.onDestroy();
+    }
+}

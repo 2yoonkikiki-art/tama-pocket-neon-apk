@@ -1,0 +1,16 @@
+package com.tama.pocket;
+
+public class NativeBridge {
+    static { System.loadLibrary("tama_bridge"); }
+    public static native String nativeInit(String corePath, String romPath, String sysDir, String saveDir);
+    public static native void nativeRun();
+    public static native void nativeSetButton(int id, boolean pressed);
+    public static native int[] nativeFrame();
+    public static native boolean nativeSaveState(String path);
+    public static native boolean nativeLoadState(String path);
+    public static native boolean nativeSaveRam(String path);
+    public static native boolean nativeLoadRam(String path);
+    public static native int nativeFbWidth();
+    public static native int nativeFbHeight();
+    public static native void nativeClose();
+}
