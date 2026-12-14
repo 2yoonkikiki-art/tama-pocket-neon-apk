@@ -35,6 +35,16 @@ import android.content.pm.PackageManager;
 import android.view.WindowManager;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
+import android.content.SharedPreferences;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
@@ -74,6 +84,11 @@ public class MainActivity extends Activity {
     private TextureView cameraView;
     private Camera camera;
     private boolean cameraOn = false;
+    private boolean ghostingOn = false;
+    private boolean pixelSnapOn = true;
+    private int autoSaveMinutes = 1; // 0=off
+    private static final String PREFS = "tama_prefs";
+    private static final String VERSION = "v1.3.0";
     private Thread loopThread;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -162,6 +177,7 @@ public class MainActivity extends Activity {
                 volume = volStep / 4.0f;
                 volBtn.setText("VOL " + (volStep * 25));
                 if (audioTrack != null) { try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {} }
+                savePrefs();
                 toast("Volume " + (volStep * 25) + "%");
             }
         });
@@ -173,6 +189,7 @@ public class MainActivity extends Activity {
                 brightness = brtStep / 4.0f;
                 brtBtn.setText("BRT " + (brtStep * 25));
                 imageView.setAlpha(brightness);
+                savePrefs();
                 toast("Brightness " + (brtStep * 25) + "%");
             }
         });
@@ -188,6 +205,8 @@ public class MainActivity extends Activity {
         setContentView(rootFrame);
         applyBackground();
         showStartupNotification();
+        loadPrefs();
+        checkForUpdate(false);
 
         /* copy bundled rom from assets if needed */
         final String romPath = ensureBundledRom();
@@ -385,8 +404,9 @@ public class MainActivity extends Activity {
                         final String st = String.format("%s | %.0f/%.0f fps%s", currentRomName, measured, targetFps, (speed==3?" [FF]":(speed==0?" [SLOW]":"")));
                         ui.post(new Runnable(){ public void run(){ status.setText(st); } });
                     }
-                    // auto-save every 60s
-                    if (now - lastAutoSave >= 60000) {
+                    // auto-save configurable
+                    int asm = autoSaveMinutes;
+                    if (asm > 0 && (now - lastAutoSave >= asm * 60000L)) {
                         lastAutoSave = now;
                         NativeBridge.nativeSaveState(statePath());
                         NativeBridge.nativeSaveRam(ramPath());
@@ -454,8 +474,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == 1001 && res == RESULT_OK && data != null && data.getData() != null) {
-            loadRomFromUri(data.getData());
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        if (req == 1001) {
+            loadRomFromUri(uri);
+        } else if (req == 2003) {
+            new Thread(new Runnable(){ public void run(){ doExportBackupToUri(uri); } }).start();
+        } else if (req == 2004) {
+            new Thread(new Runnable(){ public void run(){ doImportBackupFromUri(uri); } }).start();
         }
     }
 
@@ -600,66 +626,116 @@ public class MainActivity extends Activity {
         if (cameraView != null) cameraView.setVisibility(View.GONE);
     }
 
+    private void loadPrefs() {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        autoSaveMinutes = p.getInt("autoSaveMinutes", 1);
+        bgMode = p.getInt("bgMode", 0);
+        customColor = p.getInt("customColor", Color.parseColor("#203040"));
+        screenAlpha = p.getFloat("screenAlpha", 1.0f);
+        volume = p.getFloat("volume", 1.0f);
+        volStep = p.getInt("volStep", 4);
+        brightness = p.getFloat("brightness", 1.0f);
+        brtStep = p.getInt("brtStep", 4);
+        ghostingOn = p.getBoolean("ghostingOn", false);
+        pixelSnapOn = p.getBoolean("pixelSnapOn", true);
+        boolean uart = p.getBoolean("uart", false);
+        NativeBridge.nativeSetUart(uart);
+        NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
+        NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0);
+        if (bgMode == 0) bgColor = Color.BLACK;
+        else if (bgMode == 1) bgColor = Color.parseColor("#202020");
+        else if (bgMode == 2) bgColor = Color.WHITE;
+        else if (bgMode == 3) bgColor = customColor;
+        applyBackground();
+    }
+    private void savePrefs() {
+        SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        e.putInt("autoSaveMinutes", autoSaveMinutes);
+        e.putInt("bgMode", bgMode);
+        e.putInt("customColor", customColor);
+        e.putFloat("screenAlpha", screenAlpha);
+        e.putFloat("volume", volume);
+        e.putInt("volStep", volStep);
+        e.putFloat("brightness", brightness);
+        e.putInt("brtStep", brtStep);
+        e.putBoolean("ghostingOn", ghostingOn);
+        e.putBoolean("pixelSnapOn", pixelSnapOn);
+        e.putBoolean("uart", NativeBridge.nativeGetUart());
+        e.apply();
+    }
+
     private void showSettings() {
         final String[] items = new String[]{
+                "Auto-save: " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")),
+                "Backup export (save/state)",
+                "Backup import (restore)",
+                "Check update (GitHub)",
                 "Background: " + bgName(),
                 "Custom BG color (cycle)",
                 "Screen transparency: " + (int)(screenAlpha*100) + "%",
                 "UART: " + (NativeBridge.nativeGetUart() ? "ON" : "OFF"),
                 "Show UART log",
-                "LCD ghosting: toggle",
-                "Pixel snap: toggle",
+                "LCD ghosting: " + (ghostingOn?"ON":"OFF"),
+                "Pixel snap: " + (pixelSnapOn?"ON":"OFF"),
                 "Notification: refresh",
                 "Close"
         };
         new AlertDialog.Builder(this)
-                .setTitle("Settings")
+                .setTitle("Settings / Advanced")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
+                            int[] opts = new int[]{0,1,2,5,10,15,30};
+                            int idx = 0; for(int i=0;i<opts.length;i++) if(opts[i]==autoSaveMinutes){idx=i;break;}
+                            autoSaveMinutes = opts[(idx+1)%opts.length];
+                            savePrefs();
+                            toast("Auto-save: " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")));
+                        } else if (which == 1) {
+                            exportBackup();
+                        } else if (which == 2) {
+                            importBackup();
+                        } else if (which == 3) {
+                            checkForUpdate(true);
+                        } else if (which == 4) {
                             bgMode = (bgMode + 1) % 5;
                             if (bgMode == 0) bgColor = Color.BLACK;
                             else if (bgMode == 1) bgColor = Color.parseColor("#202020");
                             else if (bgMode == 2) bgColor = Color.WHITE;
                             else if (bgMode == 3) bgColor = customColor;
-                            else if (bgMode == 4) { /* camera/transparent */ }
-                            applyBackground();
+                            applyBackground(); savePrefs();
                             toast("Background: " + bgName());
-                        } else if (which == 1) {
+                        } else if (which == 5) {
                             int[] colors = new int[]{Color.parseColor("#203040"), Color.parseColor("#402030"), Color.parseColor("#204020"), Color.parseColor("#604020"), Color.parseColor("#303060"), Color.BLACK};
                             int idx = 0; for (int i=0;i<colors.length;i++) if (colors[i]==customColor) { idx=i; break; }
                             customColor = colors[(idx+1)%colors.length];
-                            bgMode = 3; bgColor = customColor; applyBackground();
+                            bgMode = 3; bgColor = customColor; applyBackground(); savePrefs();
                             toast("Custom color set");
-                        } else if (which == 2) {
-                            // cycle transparency
+                        } else if (which == 6) {
                             float next = screenAlpha - 0.25f;
                             if (next < 0.25f) next = 1.0f;
                             screenAlpha = next;
-                            imageView.setAlpha(screenAlpha);
+                            imageView.setAlpha(screenAlpha); savePrefs();
                             toast("Screen transparency: " + (int)((1f-screenAlpha)*100) + "% transparent");
-                        } else if (which == 3) {
+                        } else if (which == 7) {
                             boolean on = !NativeBridge.nativeGetUart();
-                            NativeBridge.nativeSetUart(on);
+                            NativeBridge.nativeSetUart(on); savePrefs();
                             toast("UART " + (on?"ON":"OFF"));
-                        } else if (which == 4) {
+                        } else if (which == 8) {
                             String log = NativeBridge.nativeGetUartLog();
                             if (log == null || log.length() == 0) log = "(no uart log yet)";
                             final String flog = log;
                             new AlertDialog.Builder(MainActivity.this).setTitle("UART log").setMessage(flog.length()>4000?flog.substring(flog.length()-4000):flog)
                                 .setPositiveButton("Close", null)
                                 .setNegativeButton("Clear", new DialogInterface.OnClickListener(){ public void onClick(DialogInterface d,int w){ NativeBridge.nativeClearUartLog(); } }).show();
-                        } else if (which == 5) {
-                            // toggle ghosting by setting option; value 0/1
-                            // we don't track locally; just toggle via a static-ish flip using toast hint
+                        } else if (which == 9) {
                             ghostingOn = !ghostingOn;
-                            NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
-                            toast("LCD ghosting " + (ghostingOn?"ON":"OFF") + " (applies on next core init)");
-                        } else if (which == 6) {
+                            NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0); savePrefs();
+                            toast("LCD ghosting " + (ghostingOn?"ON":"OFF") + " (next core init)");
+                        } else if (which == 10) {
                             pixelSnapOn = !pixelSnapOn;
-                            NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0);
-                            toast("Pixel snap " + (pixelSnapOn?"ON":"OFF") + " (applies on next core init)");
-                        } else if (which == 7) {
+                            NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0); savePrefs();
+                            toast("Pixel snap " + (pixelSnapOn?"ON":"OFF") + " (next core init)");
+                        } else if (which == 11) {
                             showStartupNotification();
                             toast("Notification refreshed");
                         }
@@ -669,9 +745,143 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private boolean ghostingOn = false;
-    private boolean pixelSnapOn = true;
+    private void exportBackup() {
+        try {
+            // make sure latest saved
+            NativeBridge.nativeSaveState(statePath());
+            NativeBridge.nativeSaveRam(ramPath());
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/zip");
+            i.putExtra(Intent.EXTRA_TITLE, "tama-backup.zip");
+            startActivityForResult(i, 2003);
+        } catch (Exception e) { toast("Backup export failed: " + e.getMessage()); }
+    }
 
+    private void importBackup() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/zip");
+            startActivityForResult(i, 2004);
+        } catch (Exception e) { toast("Backup import failed: " + e.getMessage()); }
+    }
+
+    private void doExportBackupToUri(Uri uri) {
+        try {
+            File state = new File(statePath());
+            File ram = new File(ramPath());
+            java.io.OutputStream os = getContentResolver().openOutputStream(uri);
+            ZipOutputStream zos = new ZipOutputStream(os);
+            writeZipFile(zos, state, "save.state");
+            writeZipFile(zos, ram, "save.ram");
+            // also include any .pdzsav files in files dir
+            File[] kids = getFilesDir().listFiles();
+            if (kids != null) {
+                for (File f : kids) {
+                    String n = f.getName();
+                    if (n.endsWith(".pdzsav") || n.endsWith(".sav") || n.endsWith(".state")) {
+                        writeZipFile(zos, f, "files/" + n);
+                    }
+                }
+            }
+            zos.close(); os.close();
+            toast("Backup exported");
+        } catch (Exception e) { toast("Export failed: " + e.getMessage()); }
+    }
+
+    private void writeZipFile(ZipOutputStream zos, File f, String name) throws Exception {
+        if (f == null || !f.exists()) return;
+        zos.putNextEntry(new ZipEntry(name));
+        FileInputStream fis = new FileInputStream(f);
+        byte[] buf = new byte[8192]; int n;
+        while ((n=fis.read(buf))>0) zos.write(buf,0,n);
+        fis.close(); zos.closeEntry();
+    }
+
+    private void doImportBackupFromUri(Uri uri) {
+        try {
+            InputStream in = getContentResolver().openInputStream(uri);
+            ZipInputStream zis = new ZipInputStream(in);
+            ZipEntry e; int count=0;
+            byte[] buf = new byte[8192];
+            while ((e = zis.getNextEntry()) != null) {
+                String name = e.getName();
+                File out = null;
+                if (name.equals("save.state")) out = new File(statePath());
+                else if (name.equals("save.ram")) out = new File(ramPath());
+                else if (name.startsWith("files/")) {
+                    String fn = name.substring("files/".length());
+                    if (fn.length()>0 && !fn.contains("/") && !fn.contains("\\")) out = new File(getFilesDir(), fn);
+                }
+                if (out != null) {
+                    FileOutputStream fos = new FileOutputStream(out);
+                    int n; while ((n=zis.read(buf))>0) fos.write(buf,0,n);
+                    fos.close(); count++;
+                }
+                zis.closeEntry();
+            }
+            zis.close(); in.close();
+            // try load
+            boolean ok = NativeBridge.nativeLoadState(statePath());
+            boolean ok2 = NativeBridge.nativeLoadRam(ramPath());
+            toast("Backup imported (" + count + " files) " + ((ok||ok2)?"& loaded":""));
+        } catch (Exception ex) { toast("Import failed: " + ex.getMessage()); }
+    }
+
+    private void checkForUpdate(final boolean manual) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    URL url = new URL("https://api.github.com/repos/2yoonkikiki-art/tama-pocket-neon-apk/releases/latest");
+                    HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                    c.setRequestProperty("Accept", "application/vnd.github+json");
+                    c.setRequestProperty("User-Agent", "TamaPocket");
+                    c.setConnectTimeout(5000); c.setReadTimeout(5000);
+                    int code = c.getResponseCode();
+                    if (code != 200) { if (manual) toast("Update check failed: HTTP " + code); return; }
+                    BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()));
+                    StringBuilder sb = new StringBuilder(); String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close(); c.disconnect();
+                    String body = sb.toString();
+                    String tag = extractJsonValue(body, "tag_name");
+                    String html = extractJsonValue(body, "html_url");
+                    if (tag == null) { if (manual) toast("No release info"); return; }
+                    final String ftag = tag;
+                    final String furl = (html != null ? html : "https://github.com/2yoonkikiki-art/tama-pocket-neon-apk/releases/latest");
+                    if (!tag.equals("v" + VERSION) && !tag.equals(VERSION)) {
+                        ui.post(new Runnable(){ public void run(){
+                            new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Update available")
+                                .setMessage("Current: v" + VERSION + "\nLatest: " + ftag + "\n\nOpen download page?")
+                                .setPositiveButton("Open", new DialogInterface.OnClickListener(){ public void onClick(DialogInterface d,int w){
+                                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(furl))); } catch(Exception ignored) {}
+                                }})
+                                .setNegativeButton("Later", null).show();
+                        }});
+                    } else if (manual) {
+                        toast("Up to date (" + tag + ")");
+                    }
+                } catch (Exception e) {
+                    if (manual) toast("Update check failed: " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private String extractJsonValue(String json, String key) {
+        String needle = "\"" + key + "\"";
+        int i = json.indexOf(needle);
+        if (i < 0) return null;
+        int colon = json.indexOf(':', i + needle.length());
+        if (colon < 0) return null;
+        int q1 = json.indexOf('"', colon + 1);
+        if (q1 < 0) return null;
+        int q2 = json.indexOf('"', q1 + 1);
+        if (q2 < 0) return null;
+        return json.substring(q1 + 1, q2);
+    }
     private String bgName() {
         if (bgMode == 0) return "Black";
         if (bgMode == 1) return "Dark gray";
@@ -692,6 +902,7 @@ public class MainActivity extends Activity {
         super.onPause();
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
+        savePrefs();
         stopCameraBg();
     }
     @Override protected void onDestroy() {
