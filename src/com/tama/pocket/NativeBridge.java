@@ -13,4 +13,7 @@ public class NativeBridge {
     public static native int nativeFbWidth();
     public static native int nativeFbHeight();
     public static native void nativeClose();
+    public static native int nativePullAudio(short[] out);
+    public static native int nativeSampleRate();
+    public static native double nativeFps();
 }

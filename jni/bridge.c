@@ -186,8 +186,24 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     frame_ready = 1;
 }
 
-static void audio_cb(int16_t l, int16_t r) { (void)l; (void)r; }
-static size_t audio_batch_cb(const int16_t *d, size_t frames) { (void)d; return frames; }
+#define AUDIO_BUF_SAMPLES (48000 * 2 * 2) /* 2 sec stereo */
+static int16_t audio_buf[AUDIO_BUF_SAMPLES];
+static volatile int audio_w = 0;
+static volatile int audio_r = 0;
+static double core_fps = 60.0;
+static double core_sample_rate = 48000.0;
+
+static void audio_push(const int16_t *d, size_t frames) {
+    size_t n = frames * 2;
+    for (size_t i = 0; i < n; i++) {
+        int next = (audio_w + 1) % AUDIO_BUF_SAMPLES;
+        if (next == audio_r) break; /* full */
+        audio_buf[audio_w] = d[i];
+        audio_w = next;
+    }
+}
+static void audio_cb(int16_t l, int16_t r) { int16_t t[2] = {l, r}; audio_push(t, 1); }
+static size_t audio_batch_cb(const int16_t *d, size_t frames) { audio_push(d, frames); return frames; }
 static void input_poll_cb(void) { }
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
@@ -273,7 +289,9 @@ JNIEXPORT jstring JNICALL Java_com_tama_pocket_NativeBridge_nativeInit(JNIEnv *e
 
     struct retro_system_av_info av; memset(&av,0,sizeof(av));
     if (fn_get_av) fn_get_av(&av);
-    LOGI("load_game=%d size=%ld av=%ux%u fps=%.2f", ok, sz, av.geometry.base_width, av.geometry.base_height, av.timing.fps);
+    if (av.timing.fps > 1.0) core_fps = av.timing.fps;
+    if (av.timing.sample_rate > 1.0) core_sample_rate = av.timing.sample_rate;
+    LOGI("load_game=%d size=%ld av=%ux%u fps=%.2f sr=%.0f", ok, sz, av.geometry.base_width, av.geometry.base_height, av.timing.fps, av.timing.sample_rate);
 
     (*env)->ReleaseStringUTFChars(env, jCore, core); (*env)->ReleaseStringUTFChars(env, jRom, rom);
     (*env)->ReleaseStringUTFChars(env, jSys, sys); (*env)->ReleaseStringUTFChars(env, jSave, sav);
@@ -358,3 +376,27 @@ JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeClose(JNIEnv *env
     if (fn_deinit) fn_deinit();
     if (core_handle) { dlclose(core_handle); core_handle = NULL; }
 }
+
+JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativePullAudio(JNIEnv *env, jclass cls, jshortArray out) {
+    if (!out) return 0;
+    jsize cap = (*env)->GetArrayLength(env, out);
+    if (cap <= 0) return 0;
+    int avail = audio_w - audio_r;
+    if (avail < 0) avail += AUDIO_BUF_SAMPLES;
+    if (avail <= 0) return 0;
+    if (avail > cap) avail = cap;
+    /* copy in chunks (ring) */
+    jshort tmp[4096];
+    int total = 0;
+    while (total < avail) {
+        int chunk = avail - total; if (chunk > 4096) chunk = 4096;
+        for (int i=0;i<chunk;i++) { tmp[i] = audio_buf[audio_r]; audio_r = (audio_r + 1) % AUDIO_BUF_SAMPLES; }
+        (*env)->SetShortArrayRegion(env, out, total, chunk, tmp);
+        total += chunk;
+    }
+    return total;
+}
+
+JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativeSampleRate(JNIEnv *env, jclass cls) { return (jint)core_sample_rate; }
+JNIEXPORT jdouble JNICALL Java_com_tama_pocket_NativeBridge_nativeFps(JNIEnv *env, jclass cls) { return (jdouble)core_fps; }
+JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeSetSpeed(JNIEnv *env, jclass cls, jint s) { (void)s; }

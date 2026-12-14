@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     private volatile boolean paused = false;
     private volatile int speed = 1; /* 1=normal, 3=ff, 0=slow */
     private volatile String currentRomName = "paradise-neon-planets.bin";
+    private volatile float volume = 1.0f;
+    private int volStep = 4; /* 0..4 */
+    private volatile float brightness = 1.0f;
+    private int brtStep = 4; /* 1..4 */
     private Thread loopThread;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -116,6 +120,34 @@ public class MainActivity extends Activity {
         }));
         root.addView(row3);
 
+        /* row 4: volume / brightness / up-down */
+        LinearLayout row4 = row();
+        final Button volBtn = new Button(this); styleSmall(volBtn, "VOL 100");
+        volBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                volStep = (volStep + 1) % 5; // 0..4
+                volume = volStep / 4.0f;
+                volBtn.setText("VOL " + (volStep * 25));
+                if (audioTrack != null) { try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {} }
+                toast("Volume " + (volStep * 25) + "%");
+            }
+        });
+        row4.addView(volBtn, smallLp());
+        final Button brtBtn = new Button(this); styleSmall(brtBtn, "BRT 100");
+        brtBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                brtStep++; if (brtStep > 4) brtStep = 1; // 1..4
+                brightness = brtStep / 4.0f;
+                brtBtn.setText("BRT " + (brtStep * 25));
+                imageView.setAlpha(brightness);
+                toast("Brightness " + (brtStep * 25) + "%");
+            }
+        });
+        row4.addView(brtBtn, smallLp());
+        row4.addView(holdButtonSmall("UP", ID_UP));
+        row4.addView(holdButtonSmall("DOWN", ID_DOWN));
+        root.addView(row4);
+
         setContentView(root);
 
         /* copy bundled rom from assets if needed */
@@ -166,6 +198,25 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    private View holdButtonSmall(String label, final int id) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(13f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        lp.setMargins(4, 2, 4, 2);
+        b.setLayoutParams(lp);
+        b.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getAction();
+                if (a == MotionEvent.ACTION_DOWN) { NativeBridge.nativeSetButton(id, true); v.setPressed(true); }
+                else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { NativeBridge.nativeSetButton(id, false); v.setPressed(false); }
+                return true;
+            }
+        });
+        return b;
+    }
+
     private View holdButton(String label, final int id) {
         Button b = new Button(this);
         b.setText(label);
@@ -208,16 +259,78 @@ public class MainActivity extends Activity {
         return out.getAbsolutePath();
     }
 
+    private android.media.AudioTrack audioTrack;
+    private void startAudio() {
+        try {
+            int sr = NativeBridge.nativeSampleRate();
+            if (sr <= 0) sr = 48000;
+            int minBuf = android.media.AudioTrack.getMinBufferSize(sr,
+                    android.media.AudioFormat.CHANNEL_OUT_STEREO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT);
+            int bufSize = Math.max(minBuf, sr / 5 * 4); // ~200ms
+            audioTrack = new android.media.AudioTrack(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    sr,
+                    android.media.AudioFormat.CHANNEL_OUT_STEREO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                    android.media.AudioTrack.MODE_STREAM);
+            audioTrack.play();
+            try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {}
+        } catch (Exception e) {
+            audioTrack = null;
+        }
+    }
+
+    private void pumpAudio() {
+        if (audioTrack == null) return;
+        short[] buf = new short[4096];
+        for (int i = 0; i < 4; i++) {
+            int n = NativeBridge.nativePullAudio(buf);
+            if (n <= 0) break;
+            audioTrack.write(buf, 0, n);
+        }
+    }
+
     private void startLoop() {
         if (loopThread != null) return;
+        startAudio();
         loopThread = new Thread(new Runnable() {
             public void run() {
                 long lastFramePush = 0;
+                long lastFpsMark = System.currentTimeMillis();
+                long lastAutoSave = System.currentTimeMillis();
+                int framesRun = 0;
+                double measured = 0;
+                final double targetFps = Math.max(10.0, Math.min(120.0, NativeBridge.nativeFps() > 1 ? NativeBridge.nativeFps() : 60.0));
+                final long frameNs = (long)(1000000000.0 / targetFps);
+                long nextFrame = System.nanoTime();
                 while (running) {
-                    if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} continue; }
-                    int steps = (speed == 3) ? 4 : 1;
-                    for (int i = 0; i < steps; i++) NativeBridge.nativeRun();
-                    if (speed == 0) { try { Thread.sleep(33); } catch (Exception ignored) {} }
+                    if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} nextFrame = System.nanoTime(); continue; }
+                    if (speed == 3) {
+                        // fast-forward: run as much as possible
+                        for (int i = 0; i < 8; i++) { NativeBridge.nativeRun(); framesRun++; }
+                    } else if (speed == 0) {
+                        // slow: half speed
+                        NativeBridge.nativeRun(); framesRun++;
+                        long target = (long)(frameNs * 2);
+                        long nowN = System.nanoTime();
+                        long sleepNs = (nextFrame + target) - nowN;
+                        nextFrame += target;
+                        if (sleepNs > 0) { try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {} }
+                        else { nextFrame = nowN; }
+                    } else {
+                        // normal: pace to target fps
+                        NativeBridge.nativeRun(); framesRun++;
+                        long nowN = System.nanoTime();
+                        long sleepNs = (nextFrame + frameNs) - nowN;
+                        nextFrame += frameNs;
+                        if (sleepNs > 2000000L) { try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {} }
+                        else if (sleepNs < -frameNs * 4) { nextFrame = nowN; } // fell behind, catch up
+                    }
+
+                    pumpAudio();
+
                     long now = System.currentTimeMillis();
                     if (now - lastFramePush >= 33) { /* ~30fps UI */
                         lastFramePush = now;
@@ -226,8 +339,18 @@ public class MainActivity extends Activity {
                             final int w = buf[0]; final int h = buf[1];
                             ui.post(new Runnable() { public void run() { updateFrame(buf, w, h); } });
                         }
-                    } else if (speed != 3) {
-                        try { Thread.sleep(8); } catch (Exception ignored) {}
+                    }
+                    if (now - lastFpsMark >= 1000) {
+                        measured = framesRun * 1000.0 / (now - lastFpsMark);
+                        framesRun = 0; lastFpsMark = now;
+                        final String st = String.format("%s | %.0f/%.0f fps%s", currentRomName, measured, targetFps, (speed==3?" [FF]":(speed==0?" [SLOW]":"")));
+                        ui.post(new Runnable(){ public void run(){ status.setText(st); } });
+                    }
+                    // auto-save every 60s
+                    if (now - lastAutoSave >= 60000) {
+                        lastAutoSave = now;
+                        NativeBridge.nativeSaveState(statePath());
+                        NativeBridge.nativeSaveRam(ramPath());
                     }
                 }
             }
@@ -256,12 +379,14 @@ public class MainActivity extends Activity {
     private void doSave() {
         boolean ok1 = NativeBridge.nativeSaveState(statePath());
         boolean ok2 = NativeBridge.nativeSaveRam(ramPath());
-        toast((ok1 || ok2) ? "Saved" : "Save failed");
+        if (ok1 || ok2) toast("Saved (state" + (ok1?" ok":"-") + ", ram" + (ok2?" ok":"-") + ")");
+        else toast("Save not supported by this core (auto-save may still work)");
     }
     private void doLoadState() {
         boolean ok = NativeBridge.nativeLoadState(statePath());
-        if (!ok) ok = NativeBridge.nativeLoadRam(ramPath());
-        toast(ok ? "Loaded" : "No save found");
+        boolean ok2 = false;
+        if (!ok) ok2 = NativeBridge.nativeLoadRam(ramPath());
+        toast((ok||ok2) ? "Loaded" : "No save found");
     }
     private void loadRamAuto() {
         File s = new File(statePath());
@@ -347,6 +472,7 @@ public class MainActivity extends Activity {
         running = false;
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
+        try { if (audioTrack != null) { audioTrack.stop(); audioTrack.release(); } } catch (Exception ignored) {}
         NativeBridge.nativeClose();
         super.onDestroy();
     }
