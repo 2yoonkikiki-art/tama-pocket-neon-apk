@@ -69,7 +69,29 @@ public class MainActivity extends Activity {
     private Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean running = true;
     private volatile boolean paused = false;
-    private volatile int speed = 1; /* 1=normal, 3=ff, 0=slow */
+    private volatile int speed = 2; /* 0=0.25x,1=0.5x,2=1x,3=2x,4=3x,5=MAX */
+    private double speedMultiplier() {
+        switch (speed) {
+            case 0: return 0.25;
+            case 1: return 0.5;
+            case 2: return 1.0;
+            case 3: return 2.0;
+            case 4: return 3.0;
+            case 5: return 99.0;
+            default: return 1.0;
+        }
+    }
+    private String speedLabel() {
+        switch (speed) {
+            case 0: return "[0.25x]";
+            case 1: return "[0.5x]";
+            case 2: return "[1x]";
+            case 3: return "[2x]";
+            case 4: return "[3x]";
+            case 5: return "[MAX]";
+            default: return "[1x]";
+        }
+    }
     private volatile String currentRomName = "paradise-neon-planets.bin";
     private volatile float volume = 1.0f;
     private int volStep = 4; /* 0..4 */
@@ -88,7 +110,8 @@ public class MainActivity extends Activity {
     private boolean pixelSnapOn = true;
     private int autoSaveMinutes = 1; // 0=off
     private static final String PREFS = "tama_prefs";
-    private static final String VERSION = "v1.3.0";
+    private static final String VERSION = "v1.4.0";
+    private boolean keepScreenOn = true;
     private int lang = 0; // 0=en,1=ko,2=ja,3=es,4=zh,5=pt
     private static final String[] LANGS = new String[]{"English","한국어","日本語","Español","中文","Português"};
     private Thread loopThread;
@@ -151,6 +174,7 @@ public class MainActivity extends Activity {
         applyBackground();
         showStartupNotification();
         loadPrefs();
+        if (keepScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         checkForUpdate(false);
 
         /* copy bundled rom from assets if needed */
@@ -305,37 +329,36 @@ public class MainActivity extends Activity {
                 long lastAutoSave = System.currentTimeMillis();
                 int framesRun = 0;
                 double measured = 0;
-                final double targetFps = Math.max(10.0, Math.min(120.0, NativeBridge.nativeFps() > 1 ? NativeBridge.nativeFps() : 60.0));
-                final long frameNs = (long)(1000000000.0 / targetFps);
+                double targetFps = NativeBridge.nativeFps();
+                if (targetFps < 5.0 || targetFps > 240.0) targetFps = 60.0;
+                final double baseFps = targetFps;
                 long nextFrame = System.nanoTime();
                 while (running) {
                     if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} nextFrame = System.nanoTime(); continue; }
-                    if (speed == 3) {
-                        // fast-forward: run as much as possible
-                        for (int i = 0; i < 8; i++) { NativeBridge.nativeRun(); framesRun++; }
-                    } else if (speed == 0) {
-                        // slow: half speed
-                        NativeBridge.nativeRun(); framesRun++;
-                        long target = (long)(frameNs * 2);
-                        long nowN = System.nanoTime();
-                        long sleepNs = (nextFrame + target) - nowN;
-                        nextFrame += target;
-                        if (sleepNs > 0) { try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {} }
-                        else { nextFrame = nowN; }
+                    double speedMul = speedMultiplier();
+                    if (speedMul >= 99.0) {
+                        // MAX: run tight batches
+                        for (int i = 0; i < 32; i++) { NativeBridge.nativeRun(); framesRun++; }
+                        // minimal audio/frame overhead
                     } else {
-                        // normal: pace to target fps
+                        double curTarget = baseFps * speedMul;
+                        if (curTarget < 1.0) curTarget = 1.0;
+                        long frameNs = (long)(1000000000.0 / curTarget);
                         NativeBridge.nativeRun(); framesRun++;
                         long nowN = System.nanoTime();
                         long sleepNs = (nextFrame + frameNs) - nowN;
                         nextFrame += frameNs;
-                        if (sleepNs > 2000000L) { try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {} }
-                        else if (sleepNs < -frameNs * 4) { nextFrame = nowN; } // fell behind, catch up
+                        if (sleepNs > 2000000L) {
+                            try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {}
+                        } else if (sleepNs < -frameNs * 6) {
+                            nextFrame = nowN; // fell behind
+                        }
                     }
 
                     pumpAudio();
 
                     long now = System.currentTimeMillis();
-                    if (now - lastFramePush >= 33) { /* ~30fps UI */
+                    if (now - lastFramePush >= 33) {
                         lastFramePush = now;
                         final int[] buf = NativeBridge.nativeFrame();
                         if (buf != null && buf.length > 2) {
@@ -346,10 +369,9 @@ public class MainActivity extends Activity {
                     if (now - lastFpsMark >= 1000) {
                         measured = framesRun * 1000.0 / (now - lastFpsMark);
                         framesRun = 0; lastFpsMark = now;
-                        final String st = String.format("%s | %.0f/%.0f fps%s", currentRomName, measured, targetFps, (speed==3?" [FF]":(speed==0?" [SLOW]":"")));
+                        final String st = String.format("%s | %.0f/%.0f fps %s", currentRomName, measured, baseFps, speedLabel());
                         ui.post(new Runnable(){ public void run(){ status.setText(st); } });
                     }
-                    // auto-save configurable
                     int asm = autoSaveMinutes;
                     if (asm > 0 && (now - lastAutoSave >= asm * 60000L)) {
                         lastAutoSave = now;
@@ -584,6 +606,8 @@ public class MainActivity extends Activity {
         ghostingOn = p.getBoolean("ghostingOn", false);
         pixelSnapOn = p.getBoolean("pixelSnapOn", true);
         lang = p.getInt("lang", 0);
+        speed = p.getInt("speed", 2);
+        keepScreenOn = p.getBoolean("keepScreenOn", true);
         boolean uart = p.getBoolean("uart", false);
         NativeBridge.nativeSetUart(uart);
         NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
@@ -608,6 +632,8 @@ public class MainActivity extends Activity {
         e.putBoolean("pixelSnapOn", pixelSnapOn);
         e.putBoolean("uart", NativeBridge.nativeGetUart());
         e.putInt("lang", lang);
+        e.putInt("speed", speed);
+        e.putBoolean("keepScreenOn", keepScreenOn);
         e.apply();
     }
 
@@ -619,6 +645,7 @@ public class MainActivity extends Activity {
         if (key.equals("load")) return new String[]{"Load","불러오기","読込","Cargar","读取","Carregar"}[lang];
         if (key.equals("fast_forward")) return new String[]{"Fast forward","빨리감기","早送り","Avance rápido","快进","Avanço rápido"}[lang];
         if (key.equals("slow")) return new String[]{"Slow","느리게","スロー","Lento","慢速","Lento"}[lang];
+        if (key.equals("speed")) return new String[]{"Speed","속도","速度","Velocidad","速度","Velocidade"}[lang];
         if (key.equals("rom")) return new String[]{"ROM select","ROM 선택","ROM選択","Seleccionar ROM","选择ROM","Selecionar ROM"}[lang];
         if (key.equals("volume")) return new String[]{"Volume","소리 크기","音量","Volumen","音量","Volume"}[lang];
         if (key.equals("brightness")) return new String[]{"Brightness","화면 밝기","明るさ","Brillo","亮度","Brilho"}[lang];
@@ -646,8 +673,8 @@ public class MainActivity extends Activity {
         final String[] items = new String[]{
                 tr("save"),
                 tr("load"),
-                tr("fast_forward") + ": " + (speed==3?"ON":"OFF"),
-                tr("slow") + ": " + (speed==0?"ON":"OFF"),
+                tr("speed") + ": " + speedLabel(),
+                (paused ? "▶ Resume" : "⏸ Pause"),
                 tr("rom"),
                 tr("volume") + ": " + (volStep*25) + "%",
                 tr("brightness") + ": " + (brtStep*25) + "%",
@@ -663,6 +690,7 @@ public class MainActivity extends Activity {
                 tr("uart_log"),
                 "LCD ghosting: " + (ghostingOn?"ON":"OFF"),
                 "Pixel snap: " + (pixelSnapOn?"ON":"OFF"),
+                "Keep screen on: " + (keepScreenOn?"ON":"OFF"),
                 tr("notification"),
                 tr("close")
         };
@@ -672,8 +700,8 @@ public class MainActivity extends Activity {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) { doSave(); }
                         else if (which == 1) { doLoadState(); }
-                        else if (which == 2) { speed = (speed==3)?1:3; toast(tr("fast_forward") + (speed==3?" ON":" OFF")); }
-                        else if (which == 3) { speed = (speed==0)?1:0; toast(tr("slow") + (speed==0?" ON":" OFF")); }
+                        else if (which == 2) { speed = (speed + 1) % 6; savePrefs(); toast(tr("speed") + ": " + speedLabel()); }
+                        else if (which == 3) { paused = !paused; toast(paused?"Paused":"Resumed"); }
                         else if (which == 4) { pickRom(); }
                         else if (which == 5) {
                             volStep = (volStep + 1) % 5; volume = volStep / 4.0f;
@@ -727,7 +755,8 @@ public class MainActivity extends Activity {
                         }
                         else if (which == 17) { ghostingOn = !ghostingOn; NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0); savePrefs(); toast("LCD ghosting " + (ghostingOn?"ON":"OFF")); }
                         else if (which == 18) { pixelSnapOn = !pixelSnapOn; NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0); savePrefs(); toast("Pixel snap " + (pixelSnapOn?"ON":"OFF")); }
-                        else if (which == 19) { showStartupNotification(); toast(tr("notification")); }
+                        else if (which == 19) { keepScreenOn=!keepScreenOn; if(keepScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); savePrefs(); toast("Keep screen on: " + (keepScreenOn?"ON":"OFF")); }
+                        else if (which == 20) { showStartupNotification(); toast(tr("notification")); }
                     }
                 })
                 .setNegativeButton(tr("close"), null)

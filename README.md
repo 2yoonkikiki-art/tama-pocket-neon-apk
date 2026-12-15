@@ -6,18 +6,16 @@ Made with **Capybara** (`tamagotchi` libretro core by [infinition/Capybara](http
 
 ## Features
 - On-screen **physical buttons only** outside: A / B / C, Dial Left / Press / Right, UP / DOWN, SET
-- **All settings inside SET**: Save/Load, FF/Slow, ROM select, Volume, Brightness, Auto-save interval, Backup export/import, Update check, Language, Background/custom color/camera-transparent, Screen transparency, UART + UART log, LCD options, Notification
-- **Auto-save interval** (OFF/1/2/5/10/15/30 min)
-- **Backup export/import** (.zip)
-- **Update check** (GitHub latest release)
+- **All settings inside SET**: Save/Load, Speed (0.25x/0.5x/1x/2x/3x/MAX), Pause/Resume, ROM select, Volume, Brightness, Auto-save interval, Backup export/import, Update check, Language, Background/custom color/camera-transparent, Screen transparency, UART + UART log, LCD options, Keep screen on, Notification
+- Speed control fixed (real pacing + MAX mode)
 - **Languages**: English, 한국어, 日本語, Español, 中文, Português
+- Backup export/import (.zip), auto-save interval, update check
 - Sound + volume, brightness
 - Camera background / transparency mode
 - Home screen widget + notification
 - Shows measured/target FPS (Capybara core speed)
 
 ## Install (phone direct)
-Download the APK from Releases and install:
 - https://github.com/2yoonkikiki-art/tama-pocket-neon-apk/releases/latest
 
 > This repo intentionally does **NOT** include ROM/dump `.bin` files. (Copyright)
