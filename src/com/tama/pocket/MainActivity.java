@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     private int autoSaveMinutes = 1; // 0=off
     private static final String PREFS = "tama_prefs";
     private static final String VERSION = "v1.3.0";
+    private int lang = 0; // 0=en,1=ko,2=ja,3=es,4=zh,5=pt
+    private static final String[] LANGS = new String[]{"English","한국어","日本語","Español","中文","Português"};
     private Thread loopThread;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -135,71 +137,14 @@ public class MainActivity extends Activity {
         row2.addView(holdButton("DIAL >", ID_R));
         mainRoot.addView(row2);
 
-        /* row 3: controls */
+        /* row 3: physical extras + settings */
         LinearLayout row3 = row();
-        row3.addView(actionButton("SAVE", new View.OnClickListener() {
-            public void onClick(View v) { doSave(); }
-        }));
-        row3.addView(actionButton("LOAD", new View.OnClickListener() {
-            public void onClick(View v) { doLoadState(); }
-        }));
-        final Button ffBtn = new Button(this);
-        styleSmall(ffBtn, "FF");
-        ffBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                speed = (speed == 3) ? 1 : 3;
-                ffBtn.setText(speed == 3 ? "FF x3" : "FF");
-                toast(speed == 3 ? "Fast-forward ON" : "Normal speed");
-            }
-        });
-        row3.addView(ffBtn, smallLp());
-        final Button slowBtn = new Button(this);
-        styleSmall(slowBtn, "SLOW");
-        slowBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                speed = (speed == 0) ? 1 : 0;
-                slowBtn.setText(speed == 0 ? "SLOW x0.5" : "SLOW");
-                toast(speed == 0 ? "Slow-motion ON" : "Normal speed");
-            }
-        });
-        row3.addView(slowBtn, smallLp());
-        row3.addView(actionButton("SET", new View.OnClickListener() {
-            public void onClick(View v) { showSettings(); }
-        }));
+        row3.addView(holdButtonSmall("UP", ID_UP));
+        row3.addView(holdButtonSmall("DOWN", ID_DOWN));
+        Button setBtn = new Button(this); styleSmall(setBtn, "SET");
+        setBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { showSettings(); } });
+        row3.addView(setBtn, smallLp());
         mainRoot.addView(row3);
-
-        /* row 4: volume / brightness / up-down / rom */
-        LinearLayout row4 = row();
-        final Button volBtn = new Button(this); styleSmall(volBtn, "VOL 100");
-        volBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                volStep = (volStep + 1) % 5; // 0..4
-                volume = volStep / 4.0f;
-                volBtn.setText("VOL " + (volStep * 25));
-                if (audioTrack != null) { try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {} }
-                savePrefs();
-                toast("Volume " + (volStep * 25) + "%");
-            }
-        });
-        row4.addView(volBtn, smallLp());
-        final Button brtBtn = new Button(this); styleSmall(brtBtn, "BRT 100");
-        brtBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                brtStep++; if (brtStep > 4) brtStep = 1; // 1..4
-                brightness = brtStep / 4.0f;
-                brtBtn.setText("BRT " + (brtStep * 25));
-                imageView.setAlpha(brightness);
-                savePrefs();
-                toast("Brightness " + (brtStep * 25) + "%");
-            }
-        });
-        row4.addView(brtBtn, smallLp());
-        row4.addView(holdButtonSmall("UP", ID_UP));
-        row4.addView(holdButtonSmall("DOWN", ID_DOWN));
-        row4.addView(actionButton("ROM", new View.OnClickListener() {
-            public void onClick(View v) { pickRom(); }
-        }));
-        mainRoot.addView(row4);
 
         rootFrame.addView(mainRoot, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(rootFrame);
@@ -638,6 +583,7 @@ public class MainActivity extends Activity {
         brtStep = p.getInt("brtStep", 4);
         ghostingOn = p.getBoolean("ghostingOn", false);
         pixelSnapOn = p.getBoolean("pixelSnapOn", true);
+        lang = p.getInt("lang", 0);
         boolean uart = p.getBoolean("uart", false);
         NativeBridge.nativeSetUart(uart);
         NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
@@ -661,90 +607,132 @@ public class MainActivity extends Activity {
         e.putBoolean("ghostingOn", ghostingOn);
         e.putBoolean("pixelSnapOn", pixelSnapOn);
         e.putBoolean("uart", NativeBridge.nativeGetUart());
+        e.putInt("lang", lang);
         e.apply();
     }
 
+
+    private String tr(String key) {
+        // 0=en,1=ko,2=ja,3=es,4=zh,5=pt
+        if (key.equals("settings")) return new String[]{"Settings","설정","設定","Ajustes","设置","Configurações"}[lang];
+        if (key.equals("save")) return new String[]{"Save","저장","保存","Guardar","保存","Salvar"}[lang];
+        if (key.equals("load")) return new String[]{"Load","불러오기","読込","Cargar","读取","Carregar"}[lang];
+        if (key.equals("fast_forward")) return new String[]{"Fast forward","빨리감기","早送り","Avance rápido","快进","Avanço rápido"}[lang];
+        if (key.equals("slow")) return new String[]{"Slow","느리게","スロー","Lento","慢速","Lento"}[lang];
+        if (key.equals("rom")) return new String[]{"ROM select","ROM 선택","ROM選択","Seleccionar ROM","选择ROM","Selecionar ROM"}[lang];
+        if (key.equals("volume")) return new String[]{"Volume","소리 크기","音量","Volumen","音量","Volume"}[lang];
+        if (key.equals("brightness")) return new String[]{"Brightness","화면 밝기","明るさ","Brillo","亮度","Brilho"}[lang];
+        if (key.equals("autosave")) return new String[]{"Auto-save","자동 저장","自動保存","Guardado auto","自动保存","Salvamento auto"}[lang];
+        if (key.equals("backup_export")) return new String[]{"Backup export","백업 내보내기","バックアップ書出","Exportar copia","导出备份","Exportar backup"}[lang];
+        if (key.equals("backup_import")) return new String[]{"Backup import","백업 가져오기","バックアップ読込","Importar copia","导入备份","Importar backup"}[lang];
+        if (key.equals("update")) return new String[]{"Check update","업데이트 확인","更新確認","Buscar actualización","检查更新","Verificar atualização"}[lang];
+        if (key.equals("background")) return new String[]{"Background","배경색","背景","Fondo","背景","Fundo"}[lang];
+        if (key.equals("transparency")) return new String[]{"Screen transparency","화면 투명도","画面の透明度","Transparencia","屏幕透明度","Transparência"}[lang];
+        if (key.equals("uart")) return new String[]{"UART","UART","UART","UART","UART","UART"}[lang];
+        if (key.equals("uart_log")) return new String[]{"UART log","UART 로그","UARTログ","Registro UART","UART日志","Log UART"}[lang];
+        if (key.equals("language")) return new String[]{"Language","언어","言語","Idioma","语言","Idioma"}[lang];
+        if (key.equals("notification")) return new String[]{"Notification refresh","알림 새로고침","通知更新","Actualizar notificación","刷新通知","Atualizar notificação"}[lang];
+        if (key.equals("close")) return new String[]{"Close","닫기","閉じる","Cerrar","关闭","Fechar"}[lang];
+        if (key.equals("camera")) return new String[]{"Camera/Transparent","카메라/투명","カメラ/透明","Cámara/Transparente","相机/透明","Câmera/Transparente"}[lang];
+        if (key.equals("custom_color")) return new String[]{"Custom color","커스텀 색상","カスタム色","Color personalizado","自定义颜色","Cor personalizada"}[lang];
+        if (key.equals("saved")) return new String[]{"Saved","저장됨","保存しました","Guardado","已保存","Salvo"}[lang];
+        if (key.equals("loaded")) return new String[]{"Loaded","불러옴","読み込みました","Cargado","已读取","Carregado"}[lang];
+        if (key.equals("no_save")) return new String[]{"No save found","저장 없음","保存がありません","No hay guardado","没有存档","Sem salvamento"}[lang];
+        if (key.equals("up_to_date")) return new String[]{"Up to date","최신 버전입니다","最新です","Actualizado","已是最新","Atualizado"}[lang];
+        if (key.equals("update_avail")) return new String[]{"Update available","업데이트 있음","更新あり","Actualización disponible","有更新","Atualização disponível"}[lang];
+        return key;
+    }
     private void showSettings() {
         final String[] items = new String[]{
-                "Auto-save: " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")),
-                "Backup export (save/state)",
-                "Backup import (restore)",
-                "Check update (GitHub)",
-                "Background: " + bgName(),
-                "Custom BG color (cycle)",
-                "Screen transparency: " + (int)(screenAlpha*100) + "%",
+                tr("save"),
+                tr("load"),
+                tr("fast_forward") + ": " + (speed==3?"ON":"OFF"),
+                tr("slow") + ": " + (speed==0?"ON":"OFF"),
+                tr("rom"),
+                tr("volume") + ": " + (volStep*25) + "%",
+                tr("brightness") + ": " + (brtStep*25) + "%",
+                tr("autosave") + ": " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")),
+                tr("backup_export"),
+                tr("backup_import"),
+                tr("update"),
+                tr("language") + ": " + LANGS[lang],
+                tr("background") + ": " + bgName(),
+                tr("custom_color"),
+                tr("transparency") + ": " + (int)(screenAlpha*100) + "%",
                 "UART: " + (NativeBridge.nativeGetUart() ? "ON" : "OFF"),
-                "Show UART log",
+                tr("uart_log"),
                 "LCD ghosting: " + (ghostingOn?"ON":"OFF"),
                 "Pixel snap: " + (pixelSnapOn?"ON":"OFF"),
-                "Notification: refresh",
-                "Close"
+                tr("notification"),
+                tr("close")
         };
         new AlertDialog.Builder(this)
-                .setTitle("Settings / Advanced")
+                .setTitle(tr("settings") + " (v1.3.0)")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) {
+                        if (which == 0) { doSave(); }
+                        else if (which == 1) { doLoadState(); }
+                        else if (which == 2) { speed = (speed==3)?1:3; toast(tr("fast_forward") + (speed==3?" ON":" OFF")); }
+                        else if (which == 3) { speed = (speed==0)?1:0; toast(tr("slow") + (speed==0?" ON":" OFF")); }
+                        else if (which == 4) { pickRom(); }
+                        else if (which == 5) {
+                            volStep = (volStep + 1) % 5; volume = volStep / 4.0f;
+                            if (audioTrack != null) { try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {} }
+                            savePrefs(); toast(tr("volume") + ": " + (volStep*25) + "%");
+                        }
+                        else if (which == 6) {
+                            brtStep++; if (brtStep > 4) brtStep = 1; brightness = brtStep / 4.0f;
+                            imageView.setAlpha(brightness); savePrefs(); toast(tr("brightness") + ": " + (brtStep*25) + "%");
+                        }
+                        else if (which == 7) {
                             int[] opts = new int[]{0,1,2,5,10,15,30};
                             int idx = 0; for(int i=0;i<opts.length;i++) if(opts[i]==autoSaveMinutes){idx=i;break;}
-                            autoSaveMinutes = opts[(idx+1)%opts.length];
-                            savePrefs();
-                            toast("Auto-save: " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")));
-                        } else if (which == 1) {
-                            exportBackup();
-                        } else if (which == 2) {
-                            importBackup();
-                        } else if (which == 3) {
-                            checkForUpdate(true);
-                        } else if (which == 4) {
+                            autoSaveMinutes = opts[(idx+1)%opts.length]; savePrefs();
+                            toast(tr("autosave") + ": " + (autoSaveMinutes==0?"OFF":(autoSaveMinutes+" min")));
+                        }
+                        else if (which == 8) { exportBackup(); }
+                        else if (which == 9) { importBackup(); }
+                        else if (which == 10) { checkForUpdate(true); }
+                        else if (which == 11) {
+                            lang = (lang + 1) % LANGS.length; savePrefs();
+                            toast(tr("language") + ": " + LANGS[lang]);
+                        }
+                        else if (which == 12) {
                             bgMode = (bgMode + 1) % 5;
                             if (bgMode == 0) bgColor = Color.BLACK;
                             else if (bgMode == 1) bgColor = Color.parseColor("#202020");
                             else if (bgMode == 2) bgColor = Color.WHITE;
                             else if (bgMode == 3) bgColor = customColor;
-                            applyBackground(); savePrefs();
-                            toast("Background: " + bgName());
-                        } else if (which == 5) {
+                            applyBackground(); savePrefs(); toast(tr("background") + ": " + bgName());
+                        }
+                        else if (which == 13) {
                             int[] colors = new int[]{Color.parseColor("#203040"), Color.parseColor("#402030"), Color.parseColor("#204020"), Color.parseColor("#604020"), Color.parseColor("#303060"), Color.BLACK};
                             int idx = 0; for (int i=0;i<colors.length;i++) if (colors[i]==customColor) { idx=i; break; }
                             customColor = colors[(idx+1)%colors.length];
-                            bgMode = 3; bgColor = customColor; applyBackground(); savePrefs();
-                            toast("Custom color set");
-                        } else if (which == 6) {
-                            float next = screenAlpha - 0.25f;
-                            if (next < 0.25f) next = 1.0f;
-                            screenAlpha = next;
-                            imageView.setAlpha(screenAlpha); savePrefs();
-                            toast("Screen transparency: " + (int)((1f-screenAlpha)*100) + "% transparent");
-                        } else if (which == 7) {
-                            boolean on = !NativeBridge.nativeGetUart();
-                            NativeBridge.nativeSetUart(on); savePrefs();
-                            toast("UART " + (on?"ON":"OFF"));
-                        } else if (which == 8) {
+                            bgMode = 3; bgColor = customColor; applyBackground(); savePrefs(); toast(tr("custom_color"));
+                        }
+                        else if (which == 14) {
+                            float next = screenAlpha - 0.25f; if (next < 0.25f) next = 1.0f;
+                            screenAlpha = next; imageView.setAlpha(screenAlpha); savePrefs();
+                            toast(tr("transparency") + ": " + (int)((1f-screenAlpha)*100) + "%");
+                        }
+                        else if (which == 15) { boolean on = !NativeBridge.nativeGetUart(); NativeBridge.nativeSetUart(on); savePrefs(); toast("UART " + (on?"ON":"OFF")); }
+                        else if (which == 16) {
                             String log = NativeBridge.nativeGetUartLog();
                             if (log == null || log.length() == 0) log = "(no uart log yet)";
                             final String flog = log;
                             new AlertDialog.Builder(MainActivity.this).setTitle("UART log").setMessage(flog.length()>4000?flog.substring(flog.length()-4000):flog)
-                                .setPositiveButton("Close", null)
+                                .setPositiveButton(tr("close"), null)
                                 .setNegativeButton("Clear", new DialogInterface.OnClickListener(){ public void onClick(DialogInterface d,int w){ NativeBridge.nativeClearUartLog(); } }).show();
-                        } else if (which == 9) {
-                            ghostingOn = !ghostingOn;
-                            NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0); savePrefs();
-                            toast("LCD ghosting " + (ghostingOn?"ON":"OFF") + " (next core init)");
-                        } else if (which == 10) {
-                            pixelSnapOn = !pixelSnapOn;
-                            NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0); savePrefs();
-                            toast("Pixel snap " + (pixelSnapOn?"ON":"OFF") + " (next core init)");
-                        } else if (which == 11) {
-                            showStartupNotification();
-                            toast("Notification refreshed");
                         }
+                        else if (which == 17) { ghostingOn = !ghostingOn; NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0); savePrefs(); toast("LCD ghosting " + (ghostingOn?"ON":"OFF")); }
+                        else if (which == 18) { pixelSnapOn = !pixelSnapOn; NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0); savePrefs(); toast("Pixel snap " + (pixelSnapOn?"ON":"OFF")); }
+                        else if (which == 19) { showStartupNotification(); toast(tr("notification")); }
                     }
                 })
-                .setNegativeButton("Close", null)
+                .setNegativeButton(tr("close"), null)
                 .show();
     }
-
     private void exportBackup() {
         try {
             // make sure latest saved
