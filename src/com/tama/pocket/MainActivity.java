@@ -112,6 +112,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "tama_prefs";
     private static final String VERSION = "v1.4.0";
     private boolean keepScreenOn = true;
+    private int screenSizeStep = 2; // 0=50,1=75,2=100,3=125,4=150,5=200
     private int lang = 0; // 0=en,1=ko,2=ja,3=es,4=zh,5=pt
     private static final String[] LANGS = new String[]{"English","한국어","日本語","Español","中文","Português"};
     private Thread loopThread;
@@ -175,6 +176,7 @@ public class MainActivity extends Activity {
         showStartupNotification();
         loadPrefs();
         if (keepScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applyScreenSize();
         checkForUpdate(false);
 
         /* copy bundled rom from assets if needed */
@@ -608,6 +610,7 @@ public class MainActivity extends Activity {
         lang = p.getInt("lang", 0);
         speed = p.getInt("speed", 2);
         keepScreenOn = p.getBoolean("keepScreenOn", true);
+        screenSizeStep = p.getInt("screenSizeStep", 2);
         boolean uart = p.getBoolean("uart", false);
         NativeBridge.nativeSetUart(uart);
         NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0);
@@ -634,6 +637,7 @@ public class MainActivity extends Activity {
         e.putInt("lang", lang);
         e.putInt("speed", speed);
         e.putBoolean("keepScreenOn", keepScreenOn);
+        e.putInt("screenSizeStep", screenSizeStep);
         e.apply();
     }
 
@@ -669,6 +673,18 @@ public class MainActivity extends Activity {
         if (key.equals("update_avail")) return new String[]{"Update available","업데이트 있음","更新あり","Actualización disponible","有更新","Atualização disponível"}[lang];
         return key;
     }
+
+    private void applyScreenSize() {
+        if (imageView == null) return;
+        float[] scales = new float[]{0.5f,0.75f,1.0f,1.25f,1.5f,2.0f};
+        float sc = scales[Math.max(0, Math.min(screenSizeStep, scales.length-1))];
+        imageView.setScaleX(sc);
+        imageView.setScaleY(sc);
+    }
+    private String screenSizeLabel() {
+        String[] labels = new String[]{"50%","75%","100%","125%","150%","200%"};
+        return labels[Math.max(0, Math.min(screenSizeStep, labels.length-1))];
+    }
     private void showSettings() {
         final String[] items = new String[]{
                 tr("save"),
@@ -691,6 +707,7 @@ public class MainActivity extends Activity {
                 "LCD ghosting: " + (ghostingOn?"ON":"OFF"),
                 "Pixel snap: " + (pixelSnapOn?"ON":"OFF"),
                 "Keep screen on: " + (keepScreenOn?"ON":"OFF"),
+                "Screen size: " + screenSizeLabel(),
                 tr("notification"),
                 tr("close")
         };
@@ -756,7 +773,8 @@ public class MainActivity extends Activity {
                         else if (which == 17) { ghostingOn = !ghostingOn; NativeBridge.nativeSetOption("lcd_ghosting", ghostingOn?50:0); savePrefs(); toast("LCD ghosting " + (ghostingOn?"ON":"OFF")); }
                         else if (which == 18) { pixelSnapOn = !pixelSnapOn; NativeBridge.nativeSetOption("pixel_snap", pixelSnapOn?1:0); savePrefs(); toast("Pixel snap " + (pixelSnapOn?"ON":"OFF")); }
                         else if (which == 19) { keepScreenOn=!keepScreenOn; if(keepScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); savePrefs(); toast("Keep screen on: " + (keepScreenOn?"ON":"OFF")); }
-                        else if (which == 20) { showStartupNotification(); toast(tr("notification")); }
+                        else if (which == 20) { screenSizeStep = (screenSizeStep + 1) % 6; applyScreenSize(); savePrefs(); toast("Screen size: " + screenSizeLabel()); }
+                        else if (which == 21) { showStartupNotification(); toast(tr("notification")); }
                     }
                 })
                 .setNegativeButton(tr("close"), null)
