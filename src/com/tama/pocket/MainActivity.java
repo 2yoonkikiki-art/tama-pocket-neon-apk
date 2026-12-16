@@ -348,16 +348,25 @@ public class MainActivity extends Activity {
                     if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} nextFrame = System.nanoTime(); continue; }
                     double speedMul = speedMultiplier();
                     if (speedMul >= 99.0) {
-                        // MAX: run tight batches, no audio (audio blocks/limits speed)
-                        for (int i = 0; i < 64; i++) { NativeBridge.nativeRun(); framesRun++; }
-                        // drain audio buffer occasionally so it doesn't grow huge
-                        if ((framesRun & 255) == 0) { short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {} }
+                        // MAX: run tight batches, no audio
+                        for (int i = 0; i < 16; i++) { NativeBridge.nativeRun(); framesRun++; }
+                        if ((framesRun & 127) == 0) { short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {} }
                     } else if (speedMul > 1.0) {
-                        // fast (2x/3x): run multiple frames without sleep, skip audio to avoid blocking
-                        int batch = (int)Math.round(speedMul);
-                        for (int i = 0; i < batch; i++) { NativeBridge.nativeRun(); framesRun++; }
-                        // drain audio to prevent buffer buildup/stutter
-                        short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {}
+                        // fast (2x/3x): paced but no audio blocking
+                        double curTarget = baseFps * speedMul;
+                        if (curTarget < 1.0) curTarget = 1.0;
+                        long frameNs = (long)(1000000000.0 / curTarget);
+                        NativeBridge.nativeRun(); framesRun++;
+                        long nowN = System.nanoTime();
+                        long sleepNs = (nextFrame + frameNs) - nowN;
+                        nextFrame += frameNs;
+                        if (sleepNs > 1000000L) {
+                            try { Thread.sleep(sleepNs / 1000000L, (int)(sleepNs % 1000000L)); } catch (Exception ignored) {}
+                        } else if (sleepNs < -frameNs * 6) {
+                            nextFrame = nowN; // fell behind
+                        }
+                        // drain audio buffer (no blocking write)
+                        if ((framesRun & 7) == 0) { short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {} }
                     } else {
                         double curTarget = baseFps * speedMul;
                         if (curTarget < 1.0) curTarget = 1.0;
