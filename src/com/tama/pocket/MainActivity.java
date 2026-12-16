@@ -617,6 +617,8 @@ public class MainActivity extends Activity {
         bgMode = p.getInt("bgMode", 0);
         customColor = p.getInt("customColor", Color.parseColor("#203040"));
         screenAlpha = p.getFloat("screenAlpha", 1.0f);
+        if (screenAlpha < 0.15f) screenAlpha = 0.15f;
+        if (screenAlpha > 1.0f) screenAlpha = 1.0f;
         volume = p.getFloat("volume", 1.0f);
         volStep = p.getInt("volStep", 4);
         brightness = p.getFloat("brightness", 1.0f);
@@ -767,14 +769,15 @@ public class MainActivity extends Activity {
     }
 
     private void showTransparencyPicker() {
-        final String[] names = new String[]{"100% (opaque)","90%","75%","60%","50%","40%","25%","10%","0% (transparent)"};
-        final float[] vals = new float[]{1.0f,0.9f,0.75f,0.6f,0.5f,0.4f,0.25f,0.1f,0.0f};
+        final String[] names = new String[]{"100% (opaque)","90%","75%","60%","50%","40%","25%","15% (min)"};
+        final float[] vals = new float[]{1.0f,0.9f,0.75f,0.6f,0.5f,0.4f,0.25f,0.15f};
         new AlertDialog.Builder(this)
                 .setTitle(tr("transparency"))
                 .setItems(names, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         try {
                             screenAlpha = vals[which];
+                            if (screenAlpha < 0.15f) screenAlpha = 0.15f;
                             if (imageView != null) imageView.setAlpha(screenAlpha);
                             savePrefs();
                             toast(tr("transparency") + ": " + names[which]);
