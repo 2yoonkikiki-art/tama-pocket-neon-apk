@@ -310,6 +310,7 @@ JNIEXPORT jstring JNICALL Java_com_tama_pocket_NativeBridge_nativeInit(JNIEnv *e
     static void *rom_buf_keep = NULL;
     if (rom_buf_keep) free(rom_buf_keep);
     rom_buf_keep = buf;
+    audio_w = 0; audio_r = 0;
 
     struct retro_system_av_info av; memset(&av,0,sizeof(av));
     if (fn_get_av) fn_get_av(&av);
@@ -324,7 +325,7 @@ JNIEXPORT jstring JNICALL Java_com_tama_pocket_NativeBridge_nativeInit(JNIEnv *e
 }
 
 JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeRun(JNIEnv *env, jclass cls) {
-    if (fn_run) fn_run();
+    if (fn_run && core_handle) fn_run();
 }
 
 JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeSetButton(JNIEnv *env, jclass cls, jint id, jboolean pressed) {
@@ -396,9 +397,16 @@ JNIEXPORT jboolean JNICALL Java_com_tama_pocket_NativeBridge_nativeLoadRam(JNIEn
 JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativeFbWidth(JNIEnv *env, jclass cls){ return (jint)fb_w; }
 JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativeFbHeight(JNIEnv *env, jclass cls){ return (jint)fb_h; }
 JNIEXPORT void JNICALL Java_com_tama_pocket_NativeBridge_nativeClose(JNIEnv *env, jclass cls){
-    if (fn_unload_game) fn_unload_game();
-    if (fn_deinit) fn_deinit();
+    if (fn_unload_game) { fn_unload_game(); }
+    if (fn_deinit) { fn_deinit(); }
+    fn_run = NULL;
+    fn_get_av = NULL;
+    fn_serialize = NULL; fn_unserialize = NULL; fn_ser_size = NULL;
+    fn_get_mem_data = NULL; fn_get_mem_size = NULL;
+    fn_load_game = NULL; fn_unload_game = NULL; fn_deinit = NULL; fn_init = NULL;
+    fn_set_env=NULL; fn_set_video=NULL; fn_set_audio=NULL; fn_set_audio_batch=NULL; fn_set_input_poll=NULL; fn_set_input_state=NULL;
     if (core_handle) { dlclose(core_handle); core_handle = NULL; }
+    audio_w = 0; audio_r = 0;
 }
 
 JNIEXPORT jint JNICALL Java_com_tama_pocket_NativeBridge_nativePullAudio(JNIEnv *env, jclass cls, jshortArray out) {

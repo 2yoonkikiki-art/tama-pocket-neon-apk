@@ -348,9 +348,16 @@ public class MainActivity extends Activity {
                     if (paused) { try { Thread.sleep(50); } catch (Exception ignored) {} nextFrame = System.nanoTime(); continue; }
                     double speedMul = speedMultiplier();
                     if (speedMul >= 99.0) {
-                        // MAX: run tight batches
-                        for (int i = 0; i < 32; i++) { NativeBridge.nativeRun(); framesRun++; }
-                        // minimal audio/frame overhead
+                        // MAX: run tight batches, no audio (audio blocks/limits speed)
+                        for (int i = 0; i < 64; i++) { NativeBridge.nativeRun(); framesRun++; }
+                        // drain audio buffer occasionally so it doesn't grow huge
+                        if ((framesRun & 255) == 0) { short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {} }
+                    } else if (speedMul > 1.0) {
+                        // fast (2x/3x): run multiple frames without sleep, skip audio to avoid blocking
+                        int batch = (int)Math.round(speedMul);
+                        for (int i = 0; i < batch; i++) { NativeBridge.nativeRun(); framesRun++; }
+                        // drain audio to prevent buffer buildup/stutter
+                        short[] tmp = new short[4096]; while (NativeBridge.nativePullAudio(tmp) > 0) {}
                     } else {
                         double curTarget = baseFps * speedMul;
                         if (curTarget < 1.0) curTarget = 1.0;
@@ -364,9 +371,8 @@ public class MainActivity extends Activity {
                         } else if (sleepNs < -frameNs * 6) {
                             nextFrame = nowN; // fell behind
                         }
+                        pumpAudio();
                     }
-
-                    pumpAudio();
 
                     long now = System.currentTimeMillis();
                     if (now - lastFramePush >= 16) {
@@ -1039,9 +1045,12 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         running = false;
+        try { if (loopThread != null) { loopThread.join(1000); } } catch (Exception ignored) {}
+        loopThread = null;
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
-        try { if (audioTrack != null) { audioTrack.stop(); audioTrack.release(); } } catch (Exception ignored) {}
+        try { if (audioTrack != null) { audioTrack.pause(); audioTrack.flush(); audioTrack.release(); } } catch (Exception ignored) {}
+        audioTrack = null;
         stopCameraBg();
         try { NotificationManager nm = (NotificationManager)getSystemService(NOTIFICATION_SERVICE); if (nm!=null) nm.cancel(1); } catch(Exception ignored) {}
         NativeBridge.nativeClose();
