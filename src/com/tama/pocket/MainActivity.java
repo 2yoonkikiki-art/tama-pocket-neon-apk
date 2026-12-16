@@ -19,6 +19,7 @@ import android.widget.Toast;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.EditText;
 import android.app.AlertDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -292,11 +293,12 @@ public class MainActivity extends Activity {
     private void startAudio() {
         try {
             int sr = NativeBridge.nativeSampleRate();
-            if (sr <= 0) sr = 48000;
+            if (sr < 8000 || sr > 192000) sr = 48000;
             int minBuf = android.media.AudioTrack.getMinBufferSize(sr,
                     android.media.AudioFormat.CHANNEL_OUT_STEREO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT);
-            int bufSize = Math.max(minBuf, sr / 5 * 4); // ~200ms
+            if (minBuf <= 0) minBuf = sr / 10 * 4;
+            int bufSize = Math.max(minBuf * 2, sr / 2 * 4); // ~0.5s
             audioTrack = new android.media.AudioTrack(
                     android.media.AudioManager.STREAM_MUSIC,
                     sr,
@@ -304,8 +306,13 @@ public class MainActivity extends Activity {
                     android.media.AudioFormat.ENCODING_PCM_16BIT,
                     bufSize,
                     android.media.AudioTrack.MODE_STREAM);
-            audioTrack.play();
-            try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {}
+            if (audioTrack.getState() == android.media.AudioTrack.STATE_INITIALIZED) {
+                audioTrack.play();
+                try { audioTrack.setStereoVolume(volume, volume); } catch (Exception ignored) {}
+            } else {
+                audioTrack.release();
+                audioTrack = null;
+            }
         } catch (Exception e) {
             audioTrack = null;
         }
@@ -313,12 +320,14 @@ public class MainActivity extends Activity {
 
     private void pumpAudio() {
         if (audioTrack == null) return;
-        short[] buf = new short[4096];
-        for (int i = 0; i < 4; i++) {
-            int n = NativeBridge.nativePullAudio(buf);
-            if (n <= 0) break;
-            audioTrack.write(buf, 0, n);
-        }
+        try {
+            short[] buf = new short[4096];
+            for (int i = 0; i < 8; i++) {
+                int n = NativeBridge.nativePullAudio(buf);
+                if (n <= 0) break;
+                audioTrack.write(buf, 0, n);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void startLoop() {
@@ -360,7 +369,7 @@ public class MainActivity extends Activity {
                     pumpAudio();
 
                     long now = System.currentTimeMillis();
-                    if (now - lastFramePush >= 33) {
+                    if (now - lastFramePush >= 16) {
                         lastFramePush = now;
                         final int[] buf = NativeBridge.nativeFrame();
                         if (buf != null && buf.length > 2) {
@@ -533,38 +542,45 @@ public class MainActivity extends Activity {
     }
 
     private void applyBackground() {
-        if (bgMode == 4) {
-            // camera/transparent mode
-            rootFrame.setBackgroundColor(Color.BLACK);
-            mainRoot.setBackgroundColor(Color.TRANSPARENT);
-            imageView.setAlpha(screenAlpha);
-            startCameraBg();
-        } else {
-            stopCameraBg();
-            int color = bgColor;
-            rootFrame.setBackgroundColor(color);
-            mainRoot.setBackgroundColor(Color.TRANSPARENT);
-            imageView.setAlpha(screenAlpha);
-        }
+        try {
+            if (bgMode == 4) {
+                rootFrame.setBackgroundColor(Color.BLACK);
+                mainRoot.setBackgroundColor(Color.TRANSPARENT);
+                if (imageView != null) imageView.setAlpha(screenAlpha);
+                startCameraBg();
+            } else {
+                stopCameraBg();
+                rootFrame.setBackgroundColor(bgColor);
+                mainRoot.setBackgroundColor(Color.TRANSPARENT);
+                if (imageView != null) imageView.setAlpha(screenAlpha);
+            }
+        } catch (Exception e) { toast("Background error: " + e.getMessage()); }
     }
 
     private void startCameraBg() {
-        if (Build.VERSION.SDK_INT >= 23) {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.CAMERA}, 2002);
-                toast("Camera permission needed for transparent/camera background");
-                return;
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, 2002);
+                    toast("Camera permission needed");
+                    return;
+                }
             }
+            if (cameraView == null) return;
+            cameraView.setVisibility(View.VISIBLE);
+            if (camera != null) return;
+            cameraView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(surface); }
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { stopCameraBg(); return true; }
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+            });
+            if (cameraView.isAvailable() && cameraView.getSurfaceTexture() != null) {
+                openCamera(cameraView.getSurfaceTexture());
+            }
+        } catch (Exception e) {
+            toast("Camera bg error: " + e.getMessage());
         }
-        cameraView.setVisibility(View.VISIBLE);
-        if (camera != null) return;
-        cameraView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openCamera(surface); }
-            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
-            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { stopCameraBg(); return true; }
-            @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
-        });
-        if (cameraView.isAvailable()) openCamera(cameraView.getSurfaceTexture());
     }
 
     private void openCamera(SurfaceTexture surface) {
@@ -685,6 +701,89 @@ public class MainActivity extends Activity {
         String[] labels = new String[]{"50%","75%","100%","125%","150%","200%"};
         return labels[Math.max(0, Math.min(screenSizeStep, labels.length-1))];
     }
+
+    private void showColorPicker() {
+        final String[] names = new String[]{
+                "Black","#101010","#202020","#303030","White",
+                "Dark Blue","#203040","#304060",
+                "Dark Green","#204020","#305030",
+                "Dark Red","#402020","#603030",
+                "Purple","#402040","#303060",
+                "Brown","#604020","#806040",
+                "Teal","#204040","Pink","#604060",
+                "Custom HEX..."
+        };
+        final String[] colors = new String[]{
+                "#000000","#101010","#202020","#303030","#FFFFFF",
+                "#102040","#203040","#304060",
+                "#103010","#204020","#305030",
+                "#401010","#402020","#603030",
+                "#301030","#402040","#303060",
+                "#503010","#604020","#806040",
+                "#103030","#204040","#603050",
+                null
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(tr("custom_color"))
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            if (colors[which] == null) {
+                                showHexColorInput();
+                                return;
+                            }
+                            customColor = Color.parseColor(colors[which]);
+                            bgMode = 3; bgColor = customColor;
+                            applyBackground(); savePrefs();
+                            toast(tr("custom_color") + ": " + colors[which]);
+                        } catch (Exception e) { toast("Color error"); }
+                    }
+                })
+                .setNegativeButton(tr("close"), null)
+                .show();
+    }
+
+    private void showHexColorInput() {
+        final EditText input = new EditText(this);
+        input.setHint("#RRGGBB");
+        input.setText(String.format("#%06X", (0xFFFFFF & customColor)));
+        new AlertDialog.Builder(this)
+                .setTitle("HEX color")
+                .setView(input)
+                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            String v = input.getText().toString().trim();
+                            if (!v.startsWith("#")) v = "#" + v;
+                            customColor = Color.parseColor(v);
+                            bgMode = 3; bgColor = customColor;
+                            applyBackground(); savePrefs();
+                            toast(tr("custom_color") + ": " + v);
+                        } catch (Exception e) { toast("Bad color: " + e.getMessage()); }
+                    }
+                })
+                .setNegativeButton(tr("close"), null)
+                .show();
+    }
+
+    private void showTransparencyPicker() {
+        final String[] names = new String[]{"100% (opaque)","90%","75%","60%","50%","40%","25%","10%","0% (transparent)"};
+        final float[] vals = new float[]{1.0f,0.9f,0.75f,0.6f,0.5f,0.4f,0.25f,0.1f,0.0f};
+        new AlertDialog.Builder(this)
+                .setTitle(tr("transparency"))
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            screenAlpha = vals[which];
+                            if (imageView != null) imageView.setAlpha(screenAlpha);
+                            savePrefs();
+                            toast(tr("transparency") + ": " + names[which]);
+                        } catch (Exception e) { toast("Transparency error"); }
+                    }
+                })
+                .setNegativeButton(tr("close"), null)
+                .show();
+    }
     private void showSettings() {
         final String[] items = new String[]{
                 tr("save"),
@@ -751,15 +850,10 @@ public class MainActivity extends Activity {
                             applyBackground(); savePrefs(); toast(tr("background") + ": " + bgName());
                         }
                         else if (which == 13) {
-                            int[] colors = new int[]{Color.parseColor("#203040"), Color.parseColor("#402030"), Color.parseColor("#204020"), Color.parseColor("#604020"), Color.parseColor("#303060"), Color.BLACK};
-                            int idx = 0; for (int i=0;i<colors.length;i++) if (colors[i]==customColor) { idx=i; break; }
-                            customColor = colors[(idx+1)%colors.length];
-                            bgMode = 3; bgColor = customColor; applyBackground(); savePrefs(); toast(tr("custom_color"));
+                            showColorPicker();
                         }
                         else if (which == 14) {
-                            float next = screenAlpha - 0.25f; if (next < 0.25f) next = 1.0f;
-                            screenAlpha = next; imageView.setAlpha(screenAlpha); savePrefs();
-                            toast(tr("transparency") + ": " + (int)((1f-screenAlpha)*100) + "%");
+                            showTransparencyPicker();
                         }
                         else if (which == 15) { boolean on = !NativeBridge.nativeGetUart(); NativeBridge.nativeSetUart(on); savePrefs(); toast("UART " + (on?"ON":"OFF")); }
                         else if (which == 16) {
