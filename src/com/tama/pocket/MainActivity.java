@@ -325,7 +325,10 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 8; i++) {
                 int n = NativeBridge.nativePullAudio(buf);
                 if (n <= 0) break;
-                audioTrack.write(buf, 0, n);
+                if (Build.VERSION.SDK_INT >= 21)
+                    audioTrack.write(buf, 0, n, android.media.AudioTrack.WRITE_NON_BLOCKING);
+                else
+                    audioTrack.write(buf, 0, n);
             }
         } catch (Exception ignored) {}
     }
@@ -445,6 +448,34 @@ public class MainActivity extends Activity {
         if (s.exists()) { NativeBridge.nativeLoadState(statePath()); return; }
         File r = new File(ramPath());
         if (r.exists()) NativeBridge.nativeLoadRam(ramPath());
+    }
+
+    private void reloadRom() {
+        toast("Reloading ROM...");
+        final String romPath = ensureBundledRom();
+        final String corePath = getApplicationInfo().nativeLibraryDir + "/libtamagotchi_libretro_android.so";
+        final String sysDir = getFilesDir().getAbsolutePath();
+        final String saveDir = getFilesDir().getAbsolutePath();
+        new Thread(new Runnable() {
+            public void run() {
+                try { NativeBridge.nativeSaveState(statePath()); } catch (Exception ignored) {}
+                try { NativeBridge.nativeSaveRam(ramPath()); } catch (Exception ignored) {}
+                running = false;
+                try { if (loopThread != null) loopThread.join(1500); } catch (Exception ignored) {}
+                loopThread = null;
+                try { if (audioTrack != null) { audioTrack.pause(); audioTrack.flush(); } } catch (Exception ignored) {}
+                try { NativeBridge.nativeClose(); } catch (Exception ignored) {}
+                final String res = NativeBridge.nativeInit(corePath, romPath, sysDir, saveDir);
+                ui.post(new Runnable() { public void run() { status.setText(res); } });
+                if ("ok".equals(res)) {
+                    loadRamAuto();
+                    running = true;
+                    startLoop();
+                } else {
+                    running = true;
+                }
+            }
+        }).start();
     }
 
     private void pickRom() {
@@ -1043,6 +1074,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (bgMode == 4) startCameraBg();
+        try { if (audioTrack != null) audioTrack.play(); } catch (Exception ignored) {}
+        if (running && (loopThread == null || !loopThread.isAlive())) startLoop();
     }
 
     @Override protected void onPause() {
@@ -1050,6 +1083,7 @@ public class MainActivity extends Activity {
         NativeBridge.nativeSaveState(statePath());
         NativeBridge.nativeSaveRam(ramPath());
         savePrefs();
+        try { if (audioTrack != null) audioTrack.pause(); } catch (Exception ignored) {}
         stopCameraBg();
     }
     @Override protected void onDestroy() {
